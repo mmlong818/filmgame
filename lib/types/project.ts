@@ -284,6 +284,17 @@ export interface Ending {
   cond?: CondNode | null
 }
 
+export type ValidationQuickFix =
+  | { kind: 'register_variables'; names: string[] }
+  | {
+      kind: 'tune_condition'
+      targetType: 'choice' | 'ending'
+      targetId: string
+      nodeId: string
+      currentConditions: string
+      suggestedConditions: string
+    }
+
 export interface ValidationIssue {
   id: string
   level: IssueLevel
@@ -293,8 +304,74 @@ export interface ValidationIssue {
   /** 无具体节点可跳时的兜底去处（相对项目根，如 'structure#endings'）；
       悬空结局定义这类问题没有有效节点，仍需把人送到能改的页面 */
   fixHref?: string
-  /** 校验页可直接执行的一键修（期 3）：目前只有「把未登记的变量名登记为变量」 */
-  fix?: { kind: 'register_variables'; names: string[] }
+  /** 校验页可直接执行的一键修复（登记缺失变量 / 一键套用仿真推荐的门控阈值） */
+  fix?: ValidationQuickFix
+}
+
+export interface EndingSimStat {
+  endingId: string
+  nodeId: string
+  title: string
+  type: 'good' | 'bad' | 'neutral' | 'secret'
+  hits: number
+  rate: number
+  /** 抵达了该结局节点但未满足任何已声明结局条件的次数 */
+  unmetConditionHits?: number
+}
+
+export interface ChapterSimStat {
+  chapterId: string
+  title: string
+  enteredRuns: number
+  enterRate: number
+  badEndingDrops: number
+  dropRate: number
+}
+
+export interface GateRecommendation {
+  targetType: 'choice' | 'ending'
+  targetId: string
+  nodeId: string
+  nodeTitle: string
+  label: string
+  variableName: string
+  operator: string
+  requiredValue: number
+  arrivalCount: number
+  unlockCount: number
+  unlockRate: number
+  p50: number
+  p90: number
+  maxObserved: number
+  minObserved: number
+  currentConditions: string
+  suggestedConditions?: string
+  reason: string
+}
+
+export interface SoftLockNodeStat {
+  nodeId: string
+  title: string
+  hits: number
+  rate: number
+}
+
+export interface SimulationReport {
+  totalRuns: number
+  elapsedMs: number
+  completedRuns: number
+  completionRate: number
+  earlyBadEndingRuns: number
+  earlyBadEndingRate: number
+  softLockedRuns: number
+  softLockRate: number
+  loopTimeoutRuns: number
+  endingStats: EndingSimStat[]
+  chapterFunnel: ChapterSimStat[]
+  softLockNodes: SoftLockNodeStat[]
+  gateRecommendations: GateRecommendation[]
+  /** choiceId -> 触发率 (0..1)，供流程图或校验看板高亮冷门/死锁分支 */
+  choiceTriggerRates: Record<string, number>
 }
 
 export interface ValidationReport {
@@ -303,6 +380,7 @@ export interface ValidationReport {
   totalBranches: number
   issues: ValidationIssue[]
   passRate: number
+  simulation?: SimulationReport
 }
 
 export interface DirectorVerdict {

@@ -2,6 +2,7 @@ import type { Project, ValidationIssue, ValidationReport } from '../types/projec
 import { nanoid } from 'nanoid'
 import { reachableNodeIds } from '../graph.ts'
 import { checkVariableRefs } from './varRefs.ts'
+import { runMonteCarloSimulation } from './simulator.ts'
 
 export function runValidation(project: Project): ValidationReport {
   const issues: ValidationIssue[] = []
@@ -225,6 +226,137 @@ export function runValidation(project: Project): ValidationReport {
   // UNSATISFIABLE_CONDITION、ALL_CHOICES_GATED、UNBOUND_SPEAKER 八个 code 都在那里产出。
   issues.push(...checkVariableRefs(project, safeNodes, endingDefs))
 
+  // ─── Phase 3：10,000 次蒙特卡洛试玩仿真与路径精确状态死锁诊断 ──────────
+  const simulation =
+    safeNodes.length >= 2 && endingNodes.length > 0
+      ? runMonteCarloSimulation({ ...project, nodes: safeNodes })
+      : undefined
+
+  if (simulation && simulation.totalRuns > 0) {
+    const unsatIssues = issues.filter(i => i.code === 'UNSATISFIABLE_CONDITION')
+    const varFaultNodeIds = new Set(
+      issues
+        .filter(i =>
+          i.code === 'UNRESOLVED_VARIABLE_REF' ||
+          i.code === 'DANGLING_VARIABLE_REF' ||
+          i.code === 'AMBIGUOUS_VARIABLE_REF' ||
+          i.code === 'CONDITION_SYNTAX',
+        )
+        .flatMap(i => i.relatedIds),
+    )
+
+    // 1) 中途状态软锁：玩家真实走到了某节点，却因所有选项条件落空或单次耗尽而无路可走
+    for (const sl of simulation.softLockNodes) {
+      if (issues.some(i => i.code === 'DEAD_END' && i.relatedIds.includes(sl.nodeId))) continue
+      issues.push({
+        id: nanoid(4),
+        level: 'error',
+        code: 'STATE_SOFT_LOCK',
+        message: `节点「${sl.title}」在 ${simulation.totalRuns} 次仿真试玩中有 ${sl.hits} 次（${(sl.rate * 100).toFixed(1)}%）发生中途状态卡死：玩家到达时所有出口条件均未满足或已耗尽。请补一个无条件保底选项或调宽门控阈值`,
+        relatedIds: [sl.nodeId],
+      })
+    }
+
+    // 索引选项 ID -> 所属节点与跳转目标，用于关联阻断某结局的上游门控选项
+    const choiceById = new Map<string, { nodeId: string; targetNodeId: string }>()
+    for (const n of safeNodes) {
+      for (const c of n.choices) choiceById.set(c.id, { nodeId: n.id, targetNodeId: c.targetNodeId })
+    }
+    const consumedChoiceRecIds = new Set<string>()
+
+    // 2) 结局真状态死锁（图连通可达、静态全局累加未判永假，但 10,000 次多策略游玩达成率为 0）
+    for (const es of simulation.endingStats) {
+      if (es.hits > 0 || !reachable.has(es.nodeId)) continue
+      if (unsatIssues.some(i => i.message.includes(`结局「${es.title}」`))) continue
+
+      // 查找直接绑在该结局、或直接通向该结局节点的 0% 门控建议
+      const directRec =
+        simulation.gateRecommendations.find(
+          r => r.targetType === 'ending' && r.targetId === es.endingId && r.unlockCount === 0,
+        ) ??
+        simulation.gateRecommendations.find(
+          r =>
+            r.targetType === 'choice' &&
+            r.unlockCount === 0 &&
+            choiceById.get(r.targetId)?.targetNodeId === es.nodeId,
+        )
+
+      if (
+        directRec &&
+        (varFaultNodeIds.has(directRec.nodeId) ||
+          unsatIssues.some(i => i.relatedIds.includes(directRec.nodeId) && i.message.includes(directRec.label)))
+      ) {
+        continue
+      }
+      if (!directRec && varFaultNodeIds.size > 0) continue
+
+      if (directRec?.targetType === 'choice') consumedChoiceRecIds.add(directRec.targetId)
+
+      const detail = directRec
+        ? directRec.reason
+        : `${simulation.totalRuns} 次多策略仿真达成率为 0%（上游互斥分支无法同时累加或前置路径被严苛条件阻断）`
+
+      issues.push({
+        id: nanoid(4),
+        level: 'error',
+        code: 'UNREACHABLE_ENDING_BY_STATE',
+        message: `结局「${es.title}」发生真状态死锁：图结构连通，但${detail}`,
+        relatedIds: [directRec ? directRec.nodeId : es.nodeId],
+        ...(directRec?.suggestedConditions
+          ? {
+              fix: {
+                kind: 'tune_condition',
+                targetType: directRec.targetType,
+                targetId: directRec.targetId,
+                nodeId: directRec.nodeId,
+                currentConditions: directRec.currentConditions,
+                suggestedConditions: directRec.suggestedConditions,
+              },
+            }
+          : {}),
+      })
+    }
+
+    // 3) 门控选项真状态死锁（未被静态永假捕获、但实测 0% 解锁的分支选项）
+    for (const rec of simulation.gateRecommendations) {
+      if (rec.targetType !== 'choice' || rec.unlockCount > 0) continue
+      if (consumedChoiceRecIds.has(rec.targetId)) continue
+      if (!reachable.has(rec.nodeId) || varFaultNodeIds.has(rec.nodeId)) continue
+      if (unsatIssues.some(i => i.relatedIds.includes(rec.nodeId) && i.message.includes(rec.label))) continue
+
+      issues.push({
+        id: nanoid(4),
+        level: 'warning',
+        code: 'DEADLOCKED_CHOICE_BY_STATE',
+        message: `节点「${rec.nodeTitle}」的${rec.label}发生状态死锁：${rec.reason}`,
+        relatedIds: [rec.nodeId],
+        ...(rec.suggestedConditions
+          ? {
+              fix: {
+                kind: 'tune_condition',
+                targetType: 'choice',
+                targetId: rec.targetId,
+                nodeId: rec.nodeId,
+                currentConditions: rec.currentConditions,
+                suggestedConditions: rec.suggestedConditions,
+              },
+            }
+          : {}),
+      })
+    }
+
+    // 4) 前期即死风暴劝退预警
+    if (safeNodes.length >= 6 && simulation.earlyBadEndingRate > 0.35) {
+      issues.push({
+        id: nanoid(4),
+        level: 'warning',
+        code: 'EARLY_BE_SPIKE',
+        message: `前期即死劝退风险：${simulation.totalRuns} 次试玩中有 ${(simulation.earlyBadEndingRate * 100).toFixed(1)}% 在开篇阶段触发即死 Bad Ending 退场（建议控制在 35% 以内），建议在前期高危选项前补充线索预警或增设缓冲选项`,
+        relatedIds: [],
+      })
+    }
+  }
+
   // 结局差异度检测
   if (endingDefs.length >= 2) {
     const types = new Set(endingDefs.map(e => e.type))
@@ -339,5 +471,6 @@ export function runValidation(project: Project): ValidationReport {
     totalBranches: safeNodes.reduce((acc, n) => acc + n.choices.length, 0),
     issues,
     passRate,
+    ...(simulation ? { simulation } : {}),
   }
 }

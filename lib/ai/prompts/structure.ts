@@ -359,16 +359,17 @@ ${mustFixText}
 ${endingsText}
 
 【修复优先级——严格按此顺序分配ops】
-1. 先解决error级问题（如UNSATISFIABLE_CONDITION：条件永不可满足；断链/死路）
+1. 先解决error级问题（如UNSATISFIABLE_CONDITION / UNREACHABLE_ENDING_BY_STATE / STATE_SOFT_LOCK：条件死锁与中途卡死；断链/死路）
 2. 再解决导演终审mustFix
-3. 最后解决warning级问题（如ALL_CHOICES_GATED：节点缺无条件保底出口）
+3. 最后解决warning级问题（如DEADLOCKED_CHOICE_BY_STATE / ALL_CHOICES_GATED / EARLY_BE_SPIKE）
 
 【硬性约束】
 - 禁止删除或改写已有对白/场景内容：update_node只能补note或改title/type，不得用来清空或覆盖已有内容
 - 新增节点（add_node）的notes必须写明剧情意图——为什么加这个节点、承接什么、通向什么
 - 每个op的reason字段必须指明对应哪一条issue或mustFix（引用其编号或原文关键词），不得空泛
-- 修复ALL_CHOICES_GATED：用add_choice为该节点补一个无条件（conditions留空）的保底选项
-- 修复UNSATISFIABLE_CONDITION：用update_choice把条件阈值降到该变量理论可达上界以内，或改用更早已生效的变量
+- 修复ALL_CHOICES_GATED / STATE_SOFT_LOCK：用add_choice为该节点补一个无条件（conditions留空）的保底选项，或放宽互补条件覆盖全区间
+- 修复UNSATISFIABLE_CONDITION / UNREACHABLE_ENDING_BY_STATE / DEADLOCKED_CHOICE_BY_STATE：根据issue提供的10,000次仿真到达实测峰值/P90分位数，用update_choice或bind_ending把条件阈值降到玩家真实可达区间内，或在上游必经路径的update_choice中补足variableEffects增益
+- 修复EARLY_BE_SPIKE：为前期过早通向即死BE的选项用update_choice增加条件缓冲，或新增过渡求生选项
 - 新增/修改选项若带conditions，该节点必须仍保留至少一个无条件选项，不得让节点整体被条件锁死
 - ops总数不超过25条；优先修复影响面大、级别高的问题，其余留给下一轮
 

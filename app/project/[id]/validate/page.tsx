@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useProjectStore } from '@/lib/store/projectStore'
+import { pushUndo, undo } from '@/lib/store/history'
 import { runValidation } from '@/lib/validation/engine'
 import { exportProjectJson, exportInk } from '@/lib/persistence'
 import { useToast } from '@/app/components/toast'
@@ -15,8 +16,11 @@ import { StickyNote } from '@/app/components/ui/sticky-note'
 import { Tag } from '@/app/components/ui/tag'
 import { SkeletonPage } from '@/app/components/ui/skeleton'
 import { AssistRail, AssistSection } from '@/app/components/ui/assist-rail'
-import type { ValidationReport, ValidationIssue, IssueLevel, DirectorReview, Project, StoryNode, NodeType } from '@/lib/types/project'
+import type { ValidationReport, ValidationIssue, ValidationQuickFix, IssueLevel, DirectorReview, Project, StoryNode, NodeType } from '@/lib/types/project'
 import { stripWorkflowTags } from '@/lib/ui/endingLabel'
+import { SimulationPanel } from './SimulationPanel'
+
+type TuneConditionFix = Extract<ValidationQuickFix, { kind: 'tune_condition' }>
 
 interface AiReportResult { summary: string; priority_issues: string[]; suggestions: string[] }
 
@@ -24,7 +28,7 @@ const NOTE_TILT = [-1.5, 1.2, -0.8, 1.8, -1.2]
 
 export default function ValidatePage() {
   const router = useRouter()
-  const { project, setValidationReport, clearStaleFlag, setDirectorReview } = useProjectStore()
+  const { project, setValidationReport, clearStaleFlag, setDirectorReview, updateChoice, updateEnding } = useProjectStore()
   const [aiSuggestions, setAiSuggestions] = useState<AiReportResult | null>(null)
   const [directorReview, setLocalDirectorReview] = useState<DirectorReview | null>(() => project?.directorReview ?? null)
   const aiReport = useAiAction()
@@ -54,6 +58,21 @@ export default function ValidatePage() {
     } else {
       toast(`发现 ${errCount} 个错误，请逐一修复`, 'error')
     }
+  }
+
+  function handleApplyThresholdFix(fix: TuneConditionFix) {
+    if (!project) return
+    pushUndo('套用仿真门控阈值', project)
+    if (fix.targetType === 'choice') {
+      updateChoice(fix.targetId, { conditions: fix.suggestedConditions })
+    } else {
+      updateEnding(fix.targetId, { conditions: fix.suggestedConditions, variableConditions: [] })
+    }
+    toast(
+      `已将门控条件从「${fix.currentConditions}」调优为「${fix.suggestedConditions}」`,
+      'success',
+      { action: { label: '撤销', onClick: () => { undo() } } },
+    )
   }
 
   async function handleAiReport() {
@@ -136,10 +155,25 @@ export default function ValidatePage() {
                     const items = (report.issues ?? []).filter(i => i.level === level)
                     if (items.length === 0) return null
                     return (
-                      <IssueGroup key={level} level={level} items={items} projectId={project.id} />
+                      <IssueGroup
+                        key={level}
+                        level={level}
+                        items={items}
+                        projectId={project.id}
+                        onApplyThresholdFix={handleApplyThresholdFix}
+                      />
                     )
                   })}
                 </div>
+              )}
+
+              {report.simulation && report.simulation.totalRuns > 0 && (
+                <SimulationPanel
+                  simulation={report.simulation}
+                  projectId={project.id}
+                  onApplyThresholdFix={handleApplyThresholdFix}
+                  onRerunSimulation={handleValidate}
+                />
               )}
 
               <EmotionArcChart project={project} />
@@ -268,7 +302,17 @@ const LEVEL_CONF: Record<IssueLevel, { label: string; border: string }> = {
   info: { label: '提示', border: 'border-inkblue' },
 }
 
-function IssueGroup({ level, items, projectId }: { level: IssueLevel; items: ValidationIssue[]; projectId: string }) {
+function IssueGroup({
+  level,
+  items,
+  projectId,
+  onApplyThresholdFix,
+}: {
+  level: IssueLevel
+  items: ValidationIssue[]
+  projectId: string
+  onApplyThresholdFix: (fix: TuneConditionFix) => void
+}) {
   const router = useRouter()
   const { addVariable } = useProjectStore()
   const { toast } = useToast()
@@ -297,23 +341,37 @@ function IssueGroup({ level, items, projectId }: { level: IssueLevel; items: Val
             <div key={issue.id} className={`bg-paper border-l-4 ${conf.border} px-3 py-2 text-sm text-ink`} style={{ boxShadow: 'var(--shadow-card)' }}>
               <div className="flex items-start justify-between gap-2">
                 <span><span className="courier text-xs text-pencil">[{issue.code}]</span> {issue.message}</span>
-                {issue.fix?.kind === 'register_variables' && (
-                  <Button variant="link" size="sm" className="shrink-0" onClick={() => applyFix(issue)}>登记为变量</Button>
-                )}
-                {(issue.relatedIds?.length > 0 || issue.fixHref) && (
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() => router.push(
-                      issue.relatedIds?.length > 0
-                        ? `/project/${projectId}/workshop?node=${issue.relatedIds[0]}`
-                        : `/project/${projectId}/${issue.fixHref}`,
-                    )}
-                  >
-                    去修复 →
-                  </Button>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {issue.fix?.kind === 'register_variables' && (
+                    <Button variant="link" size="sm" className="shrink-0" onClick={() => applyFix(issue)}>登记为变量</Button>
+                  )}
+                  {issue.fix?.kind === 'tune_condition' && (
+                    <Button
+                      variant="link"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => {
+                        if (issue.fix?.kind === 'tune_condition') onApplyThresholdFix(issue.fix)
+                      }}
+                    >
+                      调优为 {issue.fix.suggestedConditions}
+                    </Button>
+                  )}
+                  {(issue.relatedIds?.length > 0 || issue.fixHref) && (
+                    <Button
+                      variant="link"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => router.push(
+                        issue.relatedIds?.length > 0
+                          ? `/project/${projectId}/workshop?node=${issue.relatedIds[0]}`
+                          : `/project/${projectId}/${issue.fixHref}`,
+                      )}
+                    >
+                      去修复 →
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
           ))}

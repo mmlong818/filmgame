@@ -300,6 +300,18 @@ export const WorldAnchorSchema = z.object({
 
 // ─── Validation / DirectorReview ───────────────────────────────────
 
+export const ValidationQuickFixSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('register_variables'), names: z.array(z.string()) }),
+  z.object({
+    kind: z.literal('tune_condition'),
+    targetType: z.enum(['choice', 'ending']),
+    targetId: z.string(),
+    nodeId: z.string(),
+    currentConditions: z.string(),
+    suggestedConditions: z.string(),
+  }),
+])
+
 export const ValidationIssueSchema = z.object({
   id: z.string(),
   level: IssueLevelSchema,
@@ -307,7 +319,71 @@ export const ValidationIssueSchema = z.object({
   message: z.string(),
   relatedIds: z.array(z.string()).default([]),
   fixHref: z.string().optional(),
-  fix: z.object({ kind: z.literal('register_variables'), names: z.array(z.string()) }).optional(),
+  fix: ValidationQuickFixSchema.optional(),
+})
+
+export const EndingSimStatSchema = z.object({
+  endingId: z.string(),
+  nodeId: z.string(),
+  title: z.string(),
+  type: z.enum(['good', 'bad', 'neutral', 'secret']),
+  hits: z.number(),
+  rate: z.number(),
+  unmetConditionHits: z.number().optional(),
+})
+
+export const ChapterSimStatSchema = z.object({
+  chapterId: z.string(),
+  title: z.string(),
+  enteredRuns: z.number(),
+  enterRate: z.number(),
+  badEndingDrops: z.number(),
+  dropRate: z.number(),
+})
+
+export const GateRecommendationSchema = z.object({
+  targetType: z.enum(['choice', 'ending']),
+  targetId: z.string(),
+  nodeId: z.string(),
+  nodeTitle: z.string(),
+  label: z.string(),
+  variableName: z.string(),
+  operator: z.string(),
+  requiredValue: z.number(),
+  arrivalCount: z.number(),
+  unlockCount: z.number(),
+  unlockRate: z.number(),
+  p50: z.number(),
+  p90: z.number(),
+  maxObserved: z.number(),
+  minObserved: z.number(),
+  currentConditions: z.string(),
+  suggestedConditions: z.string().optional(),
+  reason: z.string(),
+})
+
+export const SoftLockNodeStatSchema = z.object({
+  nodeId: z.string(),
+  title: z.string(),
+  hits: z.number(),
+  rate: z.number(),
+})
+
+export const SimulationReportSchema = z.object({
+  totalRuns: z.number(),
+  elapsedMs: z.number(),
+  completedRuns: z.number(),
+  completionRate: z.number(),
+  earlyBadEndingRuns: z.number(),
+  earlyBadEndingRate: z.number(),
+  softLockedRuns: z.number(),
+  softLockRate: z.number(),
+  loopTimeoutRuns: z.number(),
+  endingStats: z.array(EndingSimStatSchema).default([]),
+  chapterFunnel: z.array(ChapterSimStatSchema).default([]),
+  softLockNodes: z.array(SoftLockNodeStatSchema).default([]),
+  gateRecommendations: z.array(GateRecommendationSchema).default([]),
+  choiceTriggerRates: z.record(z.string(), z.number()).default({}),
 })
 
 export const ValidationReportSchema = z.object({
@@ -316,6 +392,7 @@ export const ValidationReportSchema = z.object({
   totalBranches: z.number(),
   issues: z.array(ValidationIssueSchema).default([]),
   passRate: z.number(),
+  simulation: SimulationReportSchema.optional(),
 })
 
 export const DirectorVerdictSchema = z.object({
