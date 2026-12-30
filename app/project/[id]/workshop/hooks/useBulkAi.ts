@@ -1,26 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { setRunningGeneration } from '@/lib/ui/pendingDraftGuard'
-import { nanoid } from 'nanoid'
-import { aiFetch } from '@/lib/ai/client'
-import type { Project, StoryNode, DialogueLine } from '@/lib/types/project'
+import { useProjectStore } from '@/lib/store/projectStore'
+import { streamWritersRoomScene } from '@/lib/ai/writers-room/client'
+import { computeTopologicalWaves, selectPilotSliceNodes } from '@/lib/continuity/topology'
+import type { Project, StoryNode } from '@/lib/types/project'
 import type { BulkScope } from '../components/BulkAiControls'
+import type { BulkProgressInfo } from '../components/widgets'
 
 interface Params {
   project: Project | null
   selectedId: string | null
+  initialPilot?: boolean
   updateNode: (id: string, patch: Partial<StoryNode>) => void
   toast: (message: string, type?: 'success' | 'error' | 'info') => void
 }
 
-// 批量 AI 设计的状态机：范围选择（全部/当前章/当前幕）、生成+精修两轮、
-// 取消、失败节点追踪与仅重试失败项。抽成独立 hook 避免 workshop 主页面继续膨胀
-// （该页面在本次改动前已超过 800 行规范）。
-export function useBulkAi({ project, selectedId, updateNode, toast }: Params) {
+// 后台静默编剧室批量状态机：
+// 1. 支持「序章可玩样片（pilot）」先行生成前 5–6 场并自动锁定文风标尺；
+// 2. 按有向图拓扑波次（computeTopologicalWaves）从上游往下游推进，每场提交后下一波实时读取上游刚落盘的
+//    对白末尾节拍与动态场记账本（continuity），彻底消除逐场盲写导致的叙事断层；
+// 3. 保留失败清单 localStorage 持久化、仅重试失败项与卸载即中止保护。
+export function useBulkAi({ project, selectedId, initialPilot, updateNode, toast }: Params) {
   const [bulkLoading, setBulkLoading] = useState(false)
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; phase: 'generate' | 'refine' } | null>(null)
-  const [bulkScope, setBulkScope] = useState<BulkScope>('act')
-  // 失败清单持久化：此前只在组件 state 里，刷新后「12 个节点生成失败」与「仅重试失败项」
-  // 一起消失（真实检查 6.8 实测）。按项目存 localStorage，加载时剔除已不存在的节点。
+  const [bulkProgress, setBulkProgress] = useState<BulkProgressInfo | null>(null)
+  const [bulkScope, setBulkScope] = useState<BulkScope>(() => {
+    if (initialPilot) return 'pilot'
+    const writtenCount = project?.nodes.filter(n => (n.dialogue?.length ?? 0) > 0).length ?? 0
+    return writtenCount < 3 ? 'pilot' : 'act'
+  })
+
+  useEffect(() => {
+    if (initialPilot) setBulkScope('pilot')
+  }, [initialPilot])
+
   const failedKey = project ? `filmgame:bulk-failed:${project.id}` : null
   const [bulkFailedIds, setBulkFailedIdsState] = useState<string[]>([])
   const loadedFailedFor = useRef<string | null>(null)
@@ -35,32 +47,31 @@ export function useBulkAi({ project, selectedId, updateNode, toast }: Params) {
       if (ids.length) setBulkFailedIdsState(ids)
     } catch { /* ignore */ }
   }, [failedKey, project])
+
   const setBulkFailedIds = useCallback((ids: string[]) => {
     setBulkFailedIdsState(ids)
     if (!failedKey) return
-    try { ids.length ? localStorage.setItem(failedKey, JSON.stringify(ids)) : localStorage.removeItem(failedKey) } catch { /* ignore */ }
+    try {
+      ids.length ? localStorage.setItem(failedKey, JSON.stringify(ids)) : localStorage.removeItem(failedKey)
+    } catch { /* ignore */ }
   }, [failedKey])
-  // 进行中登记：离开页面前由 layout 的导航守卫询问，关页由 beforeunload 兜底
+
   useEffect(() => {
-    setRunningGeneration(bulkLoading ? '批量 AI 设计' : null)
+    setRunningGeneration(bulkLoading ? '编剧室批量统稿' : null)
     return () => setRunningGeneration(null)
   }, [bulkLoading])
+
   const bulkCancelRef = useRef(false)
-  // 与协作式取消标志配套：中止当前批量运行里所有在飞请求，而不只是让循环停止发起下一轮。
   const bulkCtlRef = useRef<AbortController | null>(null)
 
-  // 组件卸载即中止：遮罩没覆盖顶栏，用户可在批量运行期间点「返回」或切阶段离开本页，
-  // 此前循环不绑生命周期，会在用户看不到也无法取消的情况下继续跑完并静默 updateNode
-  // （不经 pushUndo，撤销不了），还可能与用户之后的手动编辑撞车。
   useEffect(() => () => {
     bulkCancelRef.current = true
     bulkCtlRef.current?.abort()
   }, [])
 
-  // 批量范围解析：全部 / 当前幕（selectedId 所在 act）/ 当前章（该 act 所属 chapter 下所有 act）。
-  // 没有选中节点时退化为全部节点，调用方 UI 会提示这一回退。
   function getScopedNodes(scope: BulkScope): StoryNode[] {
     if (!project) return []
+    if (scope === 'pilot') return selectPilotSliceNodes(project, 6)
     if (scope === 'all' || !selectedId) return project.nodes
     const act = project.acts.find(a => a.nodeIds.includes(selectedId))
     if (!act) return project.nodes
@@ -73,38 +84,60 @@ export function useBulkAi({ project, selectedId, updateNode, toast }: Params) {
     return project.nodes.filter(n => idSet.has(n.id))
   }
 
-  // 批量第一轮（生成）的可复用执行体：初次批量运行、失败重试都走这里。
-  // patches 由调用方持有并原地写入——用于第二轮精修判断"哪些节点仍偏薄"，
-  // 不能依赖 project.nodes（批量耗时可能数分钟，之后 project 引用会随外部重渲染变化）。
-  async function runGeneratePass(nodesToProcess: StoryNode[], patches: Record<string, Partial<StoryNode>>, signal: AbortSignal): Promise<string[]> {
-    if (!project) return []
-    const ctx = { worldAnchor: project.worldAnchor, characters: project.characters, variables: project.variables }
+  async function runTopologicalWritersRoomPass(
+    nodesToProcess: StoryNode[],
+    signal: AbortSignal,
+  ): Promise<{ failed: string[]; succeededIds: string[] }> {
+    const startProject = useProjectStore.getState().project ?? project
+    if (!startProject || nodesToProcess.length === 0) return { failed: [], succeededIds: [] }
+
+    const waves = computeTopologicalWaves(startProject, nodesToProcess)
+    const total = nodesToProcess.length
+    let done = 0
     const failed: string[] = []
-    for (const node of nodesToProcess) {
+    const succeededIds: string[] = []
+
+    for (let wIdx = 0; wIdx < waves.length; wIdx++) {
       if (bulkCancelRef.current) break
-      let succeeded = false
-      try {
-        const [eRes, dRes] = await Promise.all([
-          aiFetch('workshop', 'fill_emotion', { node, ...ctx }, { signal }),
-          aiFetch('workshop', 'write_dialogue', { node, ...ctx }, { signal }),
-        ])
-        const [eData, dData] = await Promise.all([eRes.json(), dRes.json()])
-        const patch: Partial<StoryNode> = {}
-        if (eData.ok && eData.result) patch.emotionFunction = eData.result
-        if (dData.ok && dData.result?.dialogue) {
-          patch.dialogue = dData.result.dialogue.map((d: DialogueLine) => ({ ...d, id: nanoid(6) }))
-          if (dData.result.sceneDesc) patch.sceneDesc = dData.result.sceneDesc as string
-        }
-        if (Object.keys(patch).length > 0) {
-          patches[node.id] = patch
+      const wave = waves[wIdx]
+      const waveLabel = waves.length > 1 ? `拓扑波次 ${wIdx + 1}/${waves.length}` : undefined
+
+      for (const node of wave) {
+        if (bulkCancelRef.current) break
+        const liveProject = useProjectStore.getState().project ?? startProject
+        setBulkProgress({
+          done,
+          total,
+          phase: 'writers_room',
+          currentTitle: node.title || '未命名场景',
+          waveLabel,
+          stageLabel: '正在装配前驱连续性与角色档案…',
+        })
+
+        let succeeded = false
+        try {
+          const { patch } = await streamWritersRoomScene({
+            project: liveProject,
+            nodeId: node.id,
+            signal,
+            onProgress: p => {
+              setBulkProgress(prev => (prev ? { ...prev, stageLabel: p.label } : null))
+            },
+          })
           updateNode(node.id, patch)
+          succeeded = true
+          succeededIds.push(node.id)
+        } catch {
+          /* succeeded 保持 false，计入失败清单 */
         }
-        succeeded = !!dData.ok
-      } catch { /* succeeded 保持 false，计入失败清单（含用户主动中止的在飞请求） */ }
-      if (!succeeded) failed.push(node.id)
-      setBulkProgress(p => p ? { ...p, done: p.done + 1 } : null)
+
+        if (!succeeded) failed.push(node.id)
+        done += 1
+        setBulkProgress(prev => (prev ? { ...prev, done } : null))
+      }
     }
-    return failed
+
+    return { failed, succeededIds }
   }
 
   async function retryFailedNodes() {
@@ -114,9 +147,8 @@ export function useBulkAi({ project, selectedId, updateNode, toast }: Params) {
     const ctl = new AbortController()
     bulkCtlRef.current = ctl
     setBulkLoading(true)
-    setBulkProgress({ done: 0, total: nodesToRetry.length, phase: 'generate' })
-    const patches: Record<string, Partial<StoryNode>> = {}
-    const failed = await runGeneratePass(nodesToRetry, patches, ctl.signal)
+    setBulkProgress({ done: 0, total: nodesToRetry.length, phase: 'writers_room' })
+    const { failed } = await runTopologicalWritersRoomPass(nodesToRetry, ctl.signal)
     setBulkFailedIds(failed)
     setBulkLoading(false)
     setBulkProgress(null)
@@ -124,66 +156,58 @@ export function useBulkAi({ project, selectedId, updateNode, toast }: Params) {
     if (bulkCancelRef.current) {
       toast('重试已取消', 'error')
     } else if (failed.length > 0) {
-      toast(`重试完成，仍有 ${failed.length} 个节点失败`, 'error')
+      toast(`重试完成，仍有 ${failed.length} 场失败`, 'error')
     } else {
-      toast('失败节点已全部重新生成', 'success')
+      toast('失败场次已按拓扑序全部重新统稿', 'success')
     }
   }
 
   async function runBulkAi() {
     if (!project) return
+    const nodes = getScopedNodes(bulkScope)
+    if (nodes.length === 0) return
     bulkCancelRef.current = false
     const ctl = new AbortController()
     bulkCtlRef.current = ctl
     setBulkLoading(true)
     setBulkFailedIds([])
-    const nodes = getScopedNodes(bulkScope)
-    const ctx = { worldAnchor: project.worldAnchor, characters: project.characters, variables: project.variables }
+    setBulkProgress({ done: 0, total: nodes.length, phase: 'writers_room' })
 
-    // Pass 1: Generate — fill_emotion + write_dialogue for all nodes in scope
-    setBulkProgress({ done: 0, total: nodes.length, phase: 'generate' })
-    const patches: Record<string, Partial<StoryNode>> = {}
-    const failed = await runGeneratePass(nodes, patches, ctl.signal)
-    const failedSet = new Set(failed)
-
-    // Pass 2: Refine — critique thin nodes (<6 lines) and auto-revise, skip nodes that failed generation
-    const thinNodes = nodes.filter(n => {
-      if (failedSet.has(n.id)) return false
-      const dl = (patches[n.id]?.dialogue ?? n.dialogue ?? []).length
-      return n.type !== 'ending' && dl < 6
-    })
-    if (!bulkCancelRef.current && thinNodes.length > 0) {
-      setBulkProgress({ done: 0, total: thinNodes.length, phase: 'refine' })
-      for (const node of thinNodes) {
-        if (bulkCancelRef.current) break
-        try {
-          const updatedNode = { ...node, ...(patches[node.id] ?? {}) }
-          const critiqueRes = await aiFetch('workshop', 'scene_analysis', { node: updatedNode, ...ctx }, { signal: ctl.signal })
-          const critiqueData = await critiqueRes.json()
-          if (!critiqueData.ok) { setBulkProgress(p => p ? { ...p, done: p.done + 1 } : null); continue }
-          const reviseRes = await aiFetch('workshop', 'revise_dialogue', { node: updatedNode, critique: critiqueData.result, ...ctx }, { signal: ctl.signal })
-          const reviseData = await reviseRes.json()
-          if (reviseData.ok && reviseData.result?.dialogue) {
-            const revised: Partial<StoryNode> = { dialogue: reviseData.result.dialogue.map((d: DialogueLine) => ({ ...d, id: nanoid(6) })) }
-            if (reviseData.result.sceneDesc) revised.sceneDesc = reviseData.result.sceneDesc as string
-            updateNode(node.id, revised)
-          }
-        } catch { /* continue */ }
-        setBulkProgress(p => p ? { ...p, done: p.done + 1 } : null)
-      }
-    }
+    const { failed, succeededIds } = await runTopologicalWritersRoomPass(nodes, ctl.signal)
 
     setBulkFailedIds(failed)
     setBulkLoading(false)
     setBulkProgress(null)
     bulkCtlRef.current = null
+
     if (bulkCancelRef.current) {
-      toast('批量生成已取消', 'error')
-    } else {
-      const refined = thinNodes.length > 0 ? `，其中 ${thinNodes.length} 个节点经过精修` : ''
-      const failNote = failed.length > 0 ? `，${failed.length} 个节点失败（可重试）` : ''
-      toast(`批量 AI 设计完成，${nodes.length} 个节点已处理${refined}${failNote}`, failed.length > 0 ? 'error' : 'success')
+      toast('编剧室批量统稿已取消', 'error')
+      return
     }
+
+    if (bulkScope === 'pilot' && succeededIds.length > 0) {
+      const latest = useProjectStore.getState().project
+      if (latest && !latest.worldAnchor?.styleAnchorNodeId) {
+        const anchorCandidate =
+          nodes.find(n => n.type === 'start' && succeededIds.includes(n.id)) ??
+          nodes.find(n => succeededIds.includes(n.id))
+        if (anchorCandidate) {
+          useProjectStore.getState().setStyleAnchorNode(anchorCandidate.id)
+          const failNote = failed.length > 0 ? `（${failed.length} 场失败可重试）` : ''
+          toast(
+            `序章样片（${succeededIds.length} 场）已统稿完成，已将「${anchorCandidate.title}」设为全剧文风标尺${failNote}。建议先点右上角「预览」试玩定调！`,
+            failed.length > 0 ? 'error' : 'success',
+          )
+          return
+        }
+      }
+    }
+
+    const failNote = failed.length > 0 ? `，${failed.length} 场失败（可一键重试）` : ''
+    toast(
+      `编剧室统稿完成，已按拓扑序处理 ${nodes.length} 场${failNote}`,
+      failed.length > 0 ? 'error' : 'success',
+    )
   }
 
   function cancelBulk() {

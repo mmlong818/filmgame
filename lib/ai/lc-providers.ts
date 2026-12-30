@@ -2,10 +2,10 @@ import { ChatAnthropic } from '@langchain/anthropic'
 import { ChatOpenAI } from '@langchain/openai'
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
-import { ClaudeCLIModel } from './lc-cli-model'
-import type { AIConfig } from './config'
-import { DEFAULT_MODELS, FAST_MODE_MODELS, DEFAULT_TIMEOUT_MS, resolveMaxTokens } from './config'
-import type { AiMode } from '../types/project'
+import { ClaudeCLIModel } from './lc-cli-model.ts'
+import type { AIConfig } from './config.ts'
+import { DEFAULT_MODELS, FAST_MODE_MODELS, DEFAULT_TIMEOUT_MS, resolveMaxTokens } from './config.ts'
+import type { AiMode } from '../types/project.ts'
 
 export interface ProviderOptions {
   timeoutMs?: number

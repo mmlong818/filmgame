@@ -6,7 +6,7 @@
 // 说话人走 speakerLabel：角色改名后导出自动跟随。
 import type { Project, Variable, Choice } from '../types/project.ts'
 import type { VarRef, EffectItem } from '../refs/types.ts'
-import { choiceCond, choiceEffects, refKey, refLabel, speakerLabel, collectCondRefs } from '../refs/access.ts'
+import { beatCond, choiceCond, choiceEffects, refKey, refLabel, speakerLabel, collectCondRefs } from '../refs/access.ts'
 import { printCond } from '../refs/print.ts'
 
 /** 字符串取值里的 " 会提前闭合 Ink 字面量、换行会截断；不依赖 Ink 转义规则，换中文引号 / 折空格 */
@@ -76,6 +76,14 @@ function declareVars(project: Project, nameOf: (ref: VarRef) => string): { decls
     declared.set(name, isNaN(Number(v.defaultValue)) ? inkStr(v.defaultValue) : v.defaultValue)
   }
   for (const node of project.nodes ?? []) {
+    for (const beat of node.beats ?? []) {
+      for (const ref of collectCondRefs(beatCond(beat, variables))) {
+        const name = nameOf(ref)
+        if (declared.has(name)) continue
+        declared.set(name, '0')
+        mappings.push(`// 未登记变量，导出时按引用补齐: ${name}`)
+      }
+    }
     for (const c of node.choices ?? []) {
       for (const it of choiceEffects(c, variables)) {
         if (it.k !== 'eff') continue
@@ -124,10 +132,44 @@ export function buildInkSource(project: Project): string {
     lines.push(`=== ${knot(node.id)} ===`)
     if (node.title) lines.push(`// ${node.title}`)
     if (node.sceneDesc) lines.push(`// [场景] ${node.sceneDesc}`)
-    for (const line of node.dialogue ?? []) {
-      const who = speakerLabel(line, characters)
-      if (who && line.text) lines.push(`${who}: ${line.text}`)
-      else if (line.text) lines.push(line.text)
+    if (Array.isArray(node.beats) && node.beats.length > 0) {
+      for (let i = 0; i < node.beats.length; i++) {
+        const beat = node.beats[i]
+        if (
+          i === 0 &&
+          beat.kind === 'action' &&
+          !beat.shot &&
+          !beat.sfx &&
+          !(beat.conditions ?? '').trim() &&
+          beat.text.trim() === (node.sceneDesc ?? '').trim()
+        ) {
+          continue
+        }
+        const cond = printCond(beatCond(beat, variables), nameOf, { quoteStrings: true, dropRaw: true })
+        let contentLine = ''
+        if (beat.kind === 'action') {
+          const shotPrefix = beat.shot ? `${beat.shot} · ` : ''
+          contentLine = `（${shotPrefix}${beat.text}）`
+        } else {
+          const who = speakerLabel(
+            { id: beat.id, speaker: beat.speaker, speakerId: beat.speakerId, text: beat.text, emotion: beat.emotion ?? '' },
+            characters,
+          )
+          contentLine = who && beat.text ? `${who}: ${beat.text}` : beat.text
+        }
+        if (!contentLine) continue
+        if (cond) {
+          lines.push(`{ ${cond}:`, `  ${contentLine}`, `}`)
+        } else {
+          lines.push(contentLine)
+        }
+      }
+    } else {
+      for (const line of node.dialogue ?? []) {
+        const who = speakerLabel(line, characters)
+        if (who && line.text) lines.push(`${who}: ${line.text}`)
+        else if (line.text) lines.push(line.text)
+      }
     }
     if (node.type === 'ending') {
       const ending = project.endings.find(e => e.nodeId === node.id)

@@ -228,7 +228,17 @@ export default function PreviewPage() {
         />
       ) : (
         <>
-          <NarrativeBody node={currentNode} mode={mode} isDeadEnd={isDeadEnd} canGoBack={history.length > 0} onGoBack={goBack} speakerName={speakerName} />
+          <NarrativeBody
+            node={currentNode}
+            mode={mode}
+            isDeadEnd={isDeadEnd}
+            canGoBack={history.length > 0}
+            onGoBack={goBack}
+            speakerName={speakerName}
+            variables={variables}
+            varState={varState}
+            keyOf={keyOf}
+          />
           {showDebugPanel && (
             <DebugPanel mode={mode} emotionFunction={emotionFunction} variables={project.variables} varState={varState} />
           )}

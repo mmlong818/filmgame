@@ -4,7 +4,14 @@
 import type { NodeType } from '@/lib/types/project'
 import type { AiErrorType } from '@/lib/ai/errors'
 
-export type AiNodeDraft = { title: string; type: string; notes: string }
+export type AiNodeDraft = {
+  title: string
+  type: string
+  notes: string
+  castNames?: string[]
+  entrySituation?: string
+  exitHook?: string
+}
 export type AiActDraft = { title: string; nodes: AiNodeDraft[] }
 export type AiChapterDraft = { title: string; acts: AiActDraft[] }
 

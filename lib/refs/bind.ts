@@ -1,7 +1,7 @@
 // 引用层的唯一写入闸口（D1 不变量）：任何地方要产出 cond / effects / speakerId / readIds / writeIds / variableId，
 // 都从这里走——原文串解析 + 名字→id 绑定一步完成，禁止调用方单独写其中一边。
 // 期 1a 只做「解析 + 绑定」，不自动登记变量（AI 采纳链路的自动登记在期 1b 接入）。
-import type { Project, Variable, Character, Choice, DialogueLine, Ending, EndingCondition, SystemFunction, StoryNode } from '../types/project.ts'
+import type { Project, Variable, Character, Choice, DialogueLine, StoryBeat, Ending, EndingCondition, SystemFunction, StoryNode } from '../types/project.ts'
 import type { CondNode, EffectItem, VarRef } from './types.ts'
 import { parseCond, parseEffects } from './parse.ts'
 import { resolveVariable, resolveCharacter } from './resolve.ts'
@@ -47,6 +47,23 @@ export function bindDialogueRefs(line: DialogueLine, characters: Character[]): D
   return r?.kind === 'bound' ? { ...rest, speakerId: r.item.id } : rest
 }
 
+/** 视听节拍：绑定节拍级路线条件（cond）及对白节拍的说话人角色 id（speakerId） */
+export function bindBeatRefs(beat: StoryBeat, variables: Variable[], characters: Character[], report: BindReport): StoryBeat {
+  const condStr = (beat.conditions ?? '').trim()
+  const condField = condStr ? { cond: bindCond(parseCond(condStr), variables, report) } : (beat.cond !== undefined ? { cond: null } : {})
+  if (beat.kind === 'action') {
+    const { cond: _dropCond, ...rest } = beat
+    return { ...rest, ...condField }
+  }
+  const r = beat.speaker ? resolveCharacter(characters, beat.speaker) : null
+  const { speakerId: _dropSpeaker, cond: _dropCond, ...rest } = beat
+  return {
+    ...rest,
+    ...(r?.kind === 'bound' ? { speakerId: r.item.id } : {}),
+    ...condField,
+  }
+}
+
 /** 系统功能读写表：按名字绑到 id，只保留绑上的 */
 export function bindSystemFunctionRefs(sf: SystemFunction, variables: Variable[], report: BindReport): SystemFunction {
   const ids = (names: string[]) => names
@@ -69,6 +86,7 @@ export function bindNodeRefs(node: StoryNode, variables: Variable[], characters:
     ...node,
     choices: (node.choices ?? []).map(c => bindChoiceRefs(c, variables, report)),
     dialogue: (node.dialogue ?? []).map(l => bindDialogueRefs(l, characters)),
+    ...(node.beats ? { beats: node.beats.map(b => bindBeatRefs(b, variables, characters, report)) } : {}),
     systemFunction: node.systemFunction ? bindSystemFunctionRefs(node.systemFunction, variables, report) : node.systemFunction,
   }
 }

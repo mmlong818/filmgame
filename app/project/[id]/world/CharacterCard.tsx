@@ -36,6 +36,9 @@ export function CharacterCard({ character, worldAnchor, onUpdate, onDelete, dial
     }
   }
 
+  const splitList = (raw: string): string[] =>
+    raw.split(/[；;，,]/).map(s => s.trim()).filter(Boolean)
+
   return (
     <IndexCard className="space-y-2">
       <div className="flex items-center gap-2">
@@ -68,6 +71,7 @@ export function CharacterCard({ character, worldAnchor, onUpdate, onDelete, dial
           ✕
         </ConfirmButton>
       </div>
+      <BufferedInput value={character.bio ?? ''} onCommit={v => onUpdate({ bio: v || undefined })} placeholder="人物前史与身份底色（知识库档案）" className="text-xs" />
       <BufferedInput value={character.motivation} onCommit={v => onUpdate({ motivation: v })} placeholder="核心动机（想要什么？）" className="text-xs" />
       <BufferedInput value={character.relationship} onCommit={v => onUpdate({ relationship: v })} placeholder="与主线的关系" className="text-xs" />
       <div className="grid grid-cols-2 gap-1.5">
@@ -76,12 +80,29 @@ export function CharacterCard({ character, worldAnchor, onUpdate, onDelete, dial
         <BufferedInput value={character.want ?? ''} onCommit={v => onUpdate({ want: v })} placeholder="外部欲望 WANT" className="text-xs" />
         <BufferedInput value={character.need ?? ''} onCommit={v => onUpdate({ need: v })} placeholder="内在需求 NEED" className="text-xs" />
       </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pt-1 border-t border-line-soft">
+        <BufferedInput
+          value={(character.secrets ?? []).join('；')}
+          onCommit={v => onUpdate({ secrets: splitList(v) })}
+          placeholder="隐瞒的秘密（多条用；分隔）"
+          className="text-xs"
+        />
+        <BufferedInput
+          value={(character.blindSpots ?? []).join('；')}
+          onCommit={v => onUpdate({ blindSpots: splitList(v) })}
+          placeholder="认知盲区/开局不知情事实（防穿帮，；分隔）"
+          className="text-xs"
+        />
+      </div>
       <AiTrigger ai={voiceAi} label="AI 声音指纹" onRun={generateVoice} disabled={!character.motivation} size="sm" />
       {voiceProfile && (
         <StickyNote title="角色建议 · 声音指纹" tilt={-1}>
           <div><span className="opacity-70">节奏：</span>{voiceProfile.speaking_rhythm}</div>
           <div><span className="opacity-70">词汇：</span>{voiceProfile.vocabulary}</div>
           <div><span className="opacity-70">压力下：</span>{voiceProfile.defense_mechanism}</div>
+          {voiceProfile.forbidden_words && voiceProfile.forbidden_words.length > 0 && (
+            <div><span className="opacity-70">禁用词：</span>{voiceProfile.forbidden_words.join('、')}</div>
+          )}
           {voiceProfile.sample_lines && voiceProfile.sample_lines.length > 0 && (
             <div className="italic border-t border-[#4a3c14]/20 pt-1.5 mt-1.5">「{voiceProfile.sample_lines[0]}」</div>
           )}

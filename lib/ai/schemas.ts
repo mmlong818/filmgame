@@ -31,11 +31,31 @@ export const CharacterSchema = z.object({
   lie: z.string().optional(),
   want: z.string().optional(),
   need: z.string().optional(),
+  bio: z.string().optional(),
+  secrets: z.array(z.string()).optional(),
+  blindSpots: z.array(z.string()).optional(),
 })
 
 export const SuggestCharactersSchema = z.object({
   characters: z.array(CharacterSchema),
 })
+
+export const SuggestBibleSchema = z.object({
+  relations: z.array(z.object({
+    fromName: z.string(),
+    toName: z.string(),
+    publicStance: z.string(),
+    privateTension: z.string(),
+    leverage: z.string().optional(),
+  })).default([]),
+  loreEntries: z.array(z.object({
+    name: z.string(),
+    category: z.enum(['rule', 'clue', 'item', 'location']).catch('clue'),
+    summary: z.string(),
+    secretTruth: z.string().optional(),
+  })).default([]),
+})
+export type SuggestBible = z.infer<typeof SuggestBibleSchema>
 
 export const VariableSchema = z.object({
   name: z.string(),
@@ -102,6 +122,9 @@ export const NodeDraftSchema = z.object({
   title: z.string(),
   type: z.union([z.enum(['start', 'normal', 'branch', 'explore', 'ending', 'merge']), z.string()]),
   notes: z.string().optional(),
+  castNames: z.array(z.string()).optional(),
+  entrySituation: z.string().optional(),
+  exitHook: z.string().optional(),
 })
 
 export const ActDraftSchema = z.object({
@@ -196,6 +219,7 @@ export const CharacterVoiceSchema = z.object({
   vocabulary: z.string(),
   defense_mechanism: z.string(),
   lie_tells: z.string().optional(),
+  forbidden_words: z.array(z.string()).optional(),
   sample_lines: z.array(z.string()),
 })
 export type CharacterVoice = z.infer<typeof CharacterVoiceSchema>
@@ -327,6 +351,7 @@ export const SCHEMA_REGISTRY: Record<string, z.ZodTypeAny> = {
   'world:review': WorldReviewSchema,
   'world:fix_issues': WorldFixIssuesSchema,
   'world:suggest_characters': SuggestCharactersSchema,
+  'world:suggest_bible': SuggestBibleSchema,
   'world:suggest_variables': SuggestVariablesSchema,
   'world:endings_design': EndingsDesignSchema,
   'scale:generate': ScaleGenerateSchema,

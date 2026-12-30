@@ -38,11 +38,8 @@
   --font-serif: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   /* 历史命名：批注标签体（现为字距化制图标签，非手写） */
   --font-hand: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-}
-
-/* next/font 注入的变量需 inline 引用 */
-@theme inline {
-  --font-courier: var(--font-courier-prime), "Courier New", monospace;
+  /* 剧本体（本地离线安全栈，消除 next build 对 fonts.googleapis.com 的外网强依赖） */
+  --font-courier: "Courier Prime", "Courier New", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
 }
 
 :root {

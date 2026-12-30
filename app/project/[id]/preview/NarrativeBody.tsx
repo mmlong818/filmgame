@@ -1,5 +1,8 @@
 'use client'
-import type { StoryNode, DialogueLine } from '@/lib/types/project'
+import type { StoryNode, DialogueLine, Variable, StoryBeat } from '@/lib/types/project'
+import type { VarRef } from '@/lib/refs/types'
+import { beatCond } from '@/lib/refs/access'
+import { evalCondOrTrue } from '@/lib/refs/eval'
 import type { PreviewMode } from './types'
 
 interface Props {
@@ -8,11 +11,43 @@ interface Props {
   isDeadEnd: boolean
   canGoBack: boolean
   onGoBack: () => void
-  /** 说话人展示名：speakerId 命中角色则用角色当前名字（改名自动跟随） */
   speakerName: (line: DialogueLine) => string
+  variables: Variable[]
+  varState: Record<string, string | number>
+  keyOf: (ref: VarRef) => string
 }
 
-export function NarrativeBody({ node, mode, isDeadEnd, canGoBack, onGoBack, speakerName }: Props) {
+function isRedundantDescBeat(beat: StoryBeat, index: number, node: StoryNode): boolean {
+  return (
+    index === 0 &&
+    beat.kind === 'action' &&
+    !beat.shot &&
+    !beat.sfx &&
+    !(beat.conditions ?? '').trim() &&
+    beat.text.trim() === (node.sceneDesc ?? '').trim()
+  )
+}
+
+export function NarrativeBody({
+  node,
+  mode,
+  isDeadEnd,
+  canGoBack,
+  onGoBack,
+  speakerName,
+  variables,
+  varState,
+  keyOf,
+}: Props) {
+  const hasBeats = Array.isArray(node.beats) && node.beats.length > 0
+  const activeBeats = hasBeats
+    ? node.beats!
+        .filter((b, idx) => !isRedundantDescBeat(b, idx, node))
+        .filter(b => evalCondOrTrue(beatCond(b, variables), varState, keyOf))
+    : []
+
+  const hasVisibleContent = Boolean(node.sceneDesc) || (hasBeats ? activeBeats.length > 0 : node.dialogue.length > 0)
+
   return (
     <div className="flex-1 flex flex-col items-center justify-center px-6 py-12 relative">
       <div className="max-w-2xl w-full">
@@ -20,19 +55,69 @@ export function NarrativeBody({ node, mode, isDeadEnd, canGoBack, onGoBack, spea
           <p className="italic text-sm text-center mb-10 leading-relaxed text-[var(--pv-dim)]">{node.sceneDesc}</p>
         )}
 
-        {node.dialogue.length > 0 && (
-          <div className="space-y-6 mb-12">
-            {node.dialogue.map(line => (
-              <div key={line.id} className="text-center">
-                <div className="text-xs font-medium uppercase tracking-wider mb-1 text-[var(--pv-accent)]">{speakerName(line)}</div>
-                <div className="text-sm leading-relaxed text-[var(--pv-text)]">{line.text}</div>
-              </div>
-            ))}
-          </div>
+        {hasBeats ? (
+          activeBeats.length > 0 && (
+            <div className="space-y-6 mb-12">
+              {activeBeats.map(beat => {
+                if (beat.kind === 'action') {
+                  return (
+                    <div key={beat.id} className="text-center italic text-xs leading-relaxed text-[var(--pv-dim)] px-4">
+                      {beat.shot && (
+                        <span className="not-italic uppercase tracking-wider text-[10px] mr-1.5 px-1.5 py-0.5 border border-[var(--pv-line)] text-[var(--pv-text-soft)]">
+                          {beat.shot}
+                        </span>
+                      )}
+                      <span>{beat.text}</span>
+                      {beat.sfx && <span className="ml-1.5 opacity-80">［音效：{beat.sfx}］</span>}
+                    </div>
+                  )
+                }
+                const who = speakerName({
+                  id: beat.id,
+                  speaker: beat.speaker,
+                  speakerId: beat.speakerId,
+                  text: beat.text,
+                  emotion: beat.emotion,
+                })
+                const deliverySuffix =
+                  beat.delivery === 'OS'
+                    ? ' (O.S.)'
+                    : beat.delivery === 'VO'
+                    ? ' (V.O.)'
+                    : beat.delivery === 'WHISPER'
+                    ? ' (低语)'
+                    : ''
+                return (
+                  <div key={beat.id} className="text-center">
+                    <div className="text-xs font-medium uppercase tracking-wider mb-1 text-[var(--pv-accent)]">
+                      {who}
+                      {deliverySuffix}
+                      {beat.emotion && (
+                        <span className="normal-case font-normal text-[11px] ml-1.5 text-[var(--pv-dim)]">
+                          （{beat.emotion}）
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm leading-relaxed text-[var(--pv-text)]">{beat.text}</div>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        ) : (
+          node.dialogue.length > 0 && (
+            <div className="space-y-6 mb-12">
+              {node.dialogue.map(line => (
+                <div key={line.id} className="text-center">
+                  <div className="text-xs font-medium uppercase tracking-wider mb-1 text-[var(--pv-accent)]">{speakerName(line)}</div>
+                  <div className="text-sm leading-relaxed text-[var(--pv-text)]">{line.text}</div>
+                </div>
+              ))}
+            </div>
+          )
         )}
 
-        {/* 空节点兜底：无场景描述且无对白时不能是一整屏空白 */}
-        {!node.sceneDesc && node.dialogue.length === 0 && !isDeadEnd && (
+        {!hasVisibleContent && !isDeadEnd && (
           <div className="text-center mb-8">
             <div className="text-lg tracking-wide mb-2 text-[var(--pv-text-soft)]">{node.title}</div>
             <div className="text-xs text-[var(--pv-dim)]">
@@ -49,7 +134,6 @@ export function NarrativeBody({ node, mode, isDeadEnd, canGoBack, onGoBack, spea
           </div>
         )}
 
-        {/* 返回上一步：所有节点常驻（此前只在死路/结局屏出现，普通节点只能靠面包屑回跳） */}
         {canGoBack && (
           <div className="text-center">
             <button

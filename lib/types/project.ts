@@ -7,12 +7,18 @@ export type DramaticWeight = 'setup' | 'tension' | 'payoff' | 'relief' | 'reveal
 export type VariableType = 'flag' | 'counter' | 'relationship' | 'item'
 export type IssueLevel = 'error' | 'warning' | 'info'
 
+export type ShotType = 'CU' | 'MCU' | 'MS' | 'WS' | 'POV' | 'INSERT'
+export type DialogueDelivery = 'NORMAL' | 'VO' | 'OS' | 'WHISPER'
+export type LoreCategory = 'rule' | 'clue' | 'item' | 'location'
+
 export interface VoiceProfile {
   speaking_rhythm?: string
   vocabulary?: string
   defense_mechanism?: string
   lie_tells?: string
   sample_lines?: string[]
+  /** 角色严禁使用的违和词汇或句式（编剧室对白与统稿硬约束） */
+  forbidden_words?: string[]
 }
 
 export interface AiReview {
@@ -35,6 +41,35 @@ export interface Character {
   want?: string
   need?: string
   voiceProfile?: VoiceProfile
+  /** 角色设定知识库：人物前史与底色小传 */
+  bio?: string
+  /** 该角色刻意隐瞒的秘密或独占知情项 */
+  secrets?: string[]
+  /** 该角色初始不知情的认知盲区（防上帝视角台词穿帮） */
+  blindSpots?: string[]
+}
+
+export interface CharacterRelation {
+  id: string
+  fromId: string
+  toId: string
+  /** 表面公开关系与态度 */
+  publicStance: string
+  /** 私下潜台词张力或暗流 */
+  privateTension: string
+  /** 筹码/把柄/亏欠 */
+  leverage?: string
+}
+
+export interface LoreEntry {
+  id: string
+  name: string
+  category: LoreCategory
+  summary: string
+  /** 隐藏真相或深层机制（未揭晓前受防剧透护栏保护） */
+  secretTruth?: string
+  /** 首次揭晓该真相的节点 id（为空表示全局公知或背景设定） */
+  revealNodeId?: string
 }
 
 export interface EndingDesign {
@@ -55,6 +90,12 @@ export interface WorldAnchor {
   durationMinutes: number
   endingCount: number
   endingsDesign?: EndingDesign[]
+  /** 角色设定知识库：人物有向关系矩阵 */
+  relations?: CharacterRelation[]
+  /** 世界线索、道具、关键场地与规则辞典 */
+  loreEntries?: LoreEntry[]
+  /** 编剧确认的全剧文风标尺节点 id（主编剧统稿 Few-shot 基准） */
+  styleAnchorNodeId?: string
 }
 
 export interface ScalePlanChapter {
@@ -116,6 +157,43 @@ export interface DialogueLine {
   speakerId?: string
 }
 
+export interface ActionBeat {
+  id: string
+  kind: 'action'
+  text: string
+  shot?: ShotType
+  sfx?: string
+  /** 可选触发条件（支持 merge 后按路线变量展现差异化镜头细节） */
+  conditions?: string
+  cond?: CondNode | null
+}
+
+export interface DialogueBeat {
+  id: string
+  kind: 'dialogue'
+  speaker: string
+  speakerId?: string
+  emotion: string
+  delivery?: DialogueDelivery
+  text: string
+  /** 可选触发条件（支持 merge 后按路线变量说出差异化回响台词） */
+  conditions?: string
+  cond?: CondNode | null
+}
+
+export type StoryBeat = ActionBeat | DialogueBeat
+
+export interface NodeContinuity {
+  /** 开场接戏状态：紧咬上一场哪一拍动作/余震切入 */
+  entrySituation?: string
+  /** 场末交接钩子：把冲突悬停在何处交给选项或下一场 */
+  exitHook?: string
+  /** 本场新暴露/确认的剧情事实（供下游知情，上游禁止剧透） */
+  revealedFacts?: string[]
+  /** 本场结束时在场角色的情绪/立场位移 */
+  characterShifts?: Record<string, string>
+}
+
 export interface Choice {
   id: string
   nodeId: string
@@ -148,6 +226,12 @@ export interface StoryNode {
   }
   sceneDesc: string
   dialogue: DialogueLine[]
+  /** 视听节拍流（schemaVersion 3）：动作镜头与对白混排及路线条件回响；与 dialogue 自动同步保持向下兼容 */
+  beats?: StoryBeat[]
+  /** 本场显式出场角色 id 列表（替代旧版盲截前 3 个角色） */
+  castIds?: string[]
+  /** 动态场记账本：前后场衔接锚点、揭晓事实与角色状态位移 */
+  continuity?: NodeContinuity
   choices: Choice[]
   durationSeconds: number
   notes: string

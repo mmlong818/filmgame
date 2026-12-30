@@ -37,6 +37,10 @@ export const PhaseSchema = z.enum(['world', 'scale', 'structure', 'workshop', 'v
 export const PhaseStatusSchema = z.enum(['locked', 'in_progress', 'done'])
 export const AiModeSchema = z.enum(['fast', 'thinking'])
 
+export const ShotTypeSchema = z.enum(['CU', 'MCU', 'MS', 'WS', 'POV', 'INSERT'])
+export const DialogueDeliverySchema = z.enum(['NORMAL', 'VO', 'OS', 'WHISPER'])
+export const LoreCategorySchema = z.enum(['rule', 'clue', 'item', 'location'])
+
 // ─── VoiceProfile / Character ──────────────────────────────────────
 
 export const VoiceProfileSchema = z.object({
@@ -45,6 +49,7 @@ export const VoiceProfileSchema = z.object({
   defense_mechanism: z.string().optional(),
   lie_tells: z.string().optional(),
   sample_lines: z.array(z.string()).optional(),
+  forbidden_words: z.array(z.string()).optional(),
 })
 
 export const CharacterSchema = z.object({
@@ -58,6 +63,27 @@ export const CharacterSchema = z.object({
   want: z.string().optional(),
   need: z.string().optional(),
   voiceProfile: VoiceProfileSchema.optional(),
+  bio: z.string().optional(),
+  secrets: z.array(z.string()).optional(),
+  blindSpots: z.array(z.string()).optional(),
+})
+
+export const CharacterRelationSchema = z.object({
+  id: z.string(),
+  fromId: z.string(),
+  toId: z.string(),
+  publicStance: z.string(),
+  privateTension: z.string(),
+  leverage: z.string().optional(),
+})
+
+export const LoreEntrySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  category: LoreCategorySchema,
+  summary: z.string(),
+  secretTruth: z.string().optional(),
+  revealNodeId: z.string().optional(),
 })
 
 // ─── Variable ───────────────────────────────────────────────────────
@@ -114,6 +140,37 @@ export const DialogueLineSchema = z.object({
   speakerId: z.string().optional(),
 })
 
+export const ActionBeatSchema = z.object({
+  id: z.string(),
+  kind: z.literal('action'),
+  text: z.string(),
+  shot: ShotTypeSchema.optional(),
+  sfx: z.string().optional(),
+  conditions: z.string().optional(),
+  cond: CondNodeSchema.nullable().optional(),
+})
+
+export const DialogueBeatSchema = z.object({
+  id: z.string(),
+  kind: z.literal('dialogue'),
+  speaker: z.string(),
+  speakerId: z.string().optional(),
+  emotion: z.string(),
+  delivery: DialogueDeliverySchema.optional(),
+  text: z.string(),
+  conditions: z.string().optional(),
+  cond: CondNodeSchema.nullable().optional(),
+})
+
+export const StoryBeatSchema = z.discriminatedUnion('kind', [ActionBeatSchema, DialogueBeatSchema])
+
+export const NodeContinuitySchema = z.object({
+  entrySituation: z.string().optional(),
+  exitHook: z.string().optional(),
+  revealedFacts: z.array(z.string()).optional(),
+  characterShifts: z.record(z.string(), z.string()).optional(),
+})
+
 export const PositionSchema = z.object({
   x: z.number(),
   y: z.number(),
@@ -138,6 +195,9 @@ export const StoryNodeSchema = z.object({
   sceneHeader: SceneHeaderSchema.optional(),
   sceneDesc: z.string(),
   dialogue: z.array(DialogueLineSchema).default([]),
+  beats: z.array(StoryBeatSchema).optional(),
+  castIds: z.array(z.string()).optional(),
+  continuity: NodeContinuitySchema.optional(),
   choices: z.array(ChoiceSchema).default([]),
   durationSeconds: z.number(),
   notes: z.string(),
@@ -224,6 +284,9 @@ export const WorldAnchorSchema = z.object({
   durationMinutes: z.number(),
   endingCount: z.number(),
   endingsDesign: z.array(EndingDesignSchema).optional(),
+  relations: z.array(CharacterRelationSchema).optional(),
+  loreEntries: z.array(LoreEntrySchema).optional(),
+  styleAnchorNodeId: z.string().optional(),
 })
 
 // ─── Validation / DirectorReview ───────────────────────────────────

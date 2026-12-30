@@ -293,13 +293,15 @@ ${chapters.map((ch, i) => `第${i+1}章：${ch.title} — ${ch.brief}`).join('\n
       const endingsSummary = isLast && endingsDesign.length > 0
         ? `\n【终章结局目标】\n${endingsDesign.map((e, i) => `结局${i+1}「${e.title}」(${e.type})：${e.triggerCondition}`).join('\n')}\n终章节点设计必须能将玩家的关键选择引向以上结局。\n`
         : ''
+      const roster = ((c.characters ?? []) as Array<{name:string;role?:string}>)
+        .map(ch => `${ch.name}${ch.role ? `(${ch.role})` : ''}`).join('、')
 
       return `互动影游节点设计。填充第${chapterIndex + 1}章骨架并输出JSON。
-禁止输出JSON以外的任何内容，保持 title/acts/nodes/type/notes 字段名不变。
+禁止输出JSON以外的任何内容，保持 title/acts/nodes/type/notes 字段名不变，可在每个节点附加 castNames（本场出场角色名数组）与 exitHook（场末留给下一场的交接悬念钩子，≤25字）。
 
 【故事世界设定】${world.storyCore ?? ''}
 【主题】${world.theme ?? ''}
-
+${roster ? `【角色名单（castNames 必须从此处选填本场真正出场的1-3名角色原名）】${roster}\n` : ''}
 【本章节点数量硬性约束——依据你选择的规模方案精确计算，不可增减】
 规模方案：全剧共${totalNodes}个节点 / ${chapterCount}章 / 每章${actCount}幕。本章目标节点数=${chapterTargetNodes}，下方骨架已据此精确搭建，实际共${actualChapterTotal}个节点：
 ${actualNodeCounts.map((n, ai) => `第${ai + 1}幕恰好${n}个节点`).join('，')}。
@@ -315,11 +317,12 @@ ${endingsSummary}
 【节点type规则】start=开场(唯一) | ending=结局（含非终章中途的即死BE小结局，骨架已按需插入，属正常结构，禁止把它改成其他type或删除） | branch=关键选择点 | normal=主线推进 | merge=多路径汇回主线（骨架已按需插入，必须保留原位置与类型） | explore=可选旁支
 【分支规则】非终章·菱形分支-汇合（默认）：branch → 2-3条路径 → merge；路径中若有一条是1节点的ending（即死BE），其余路径各≥2节点（路径入口+路径深化）后再汇回merge；非终章·章内平行路线（预算充裕的幕）：branch → 每条路径各自独立推进2个以上节点（同样可能有一条是1节点即死BE） → merge；终章：branch(路线门控) → 各路线专属场景 → 多个ending节点（每个结局对应一条路径，永不汇合）
 【变量规则】中段branch节点的每个选项必须在variableEffects字段写出修改了哪个变量（例：trust+1，0-10整数量表，不用百分比），且至少保留一个无条件选项作为保底出口，避免玩家被条件卡死；终章门控节点的选项用conditions读取这些变量决定开放哪条路线；通向中途即死BE的选项不写variableEffects（选中即死，无需变量记录）
+【防叙事脱节规范】相邻节点的剧情必须连续咬合：若骨架notes带有[路径A]等前缀标签，替换notes时必须在开头原样保留该[路径X]前缀标签！同时为每个节点填写 castNames（出场角色名数组）与 exitHook（场末交接钩子）。
 
 【骨架（填充后输出，节点数量已按规模方案精确计算，见上方硬性约束）】
 ${JSON.stringify(chapterSkeleton, null, 2)}
 
-输出（结构必须与骨架完全一致：节点数量（本章共${actualChapterTotal}个，逐幕数量见上）、顺序、type均不可更改；仅替换title/notes值；merge节点必须保留，不得删除或改type；严禁将branch降为normal；中途ending（即死BE）节点必须保留，不得改type、删除或误当作笔误"修正"回normal）：`
+输出（结构必须与骨架完全一致：节点数量（本章共${actualChapterTotal}个，逐幕数量见上）、顺序、type均不可更改；替换title/notes值并补齐castNames与exitHook；merge节点必须保留，不得删除或改type；严禁将branch降为normal；中途ending（即死BE）节点必须保留，不得改type、删除或误当作笔误"修正"回normal）：`
     },
 
     // structure:targeted_fix（FR-19）：只产出"节点级补丁"，不做整体重生成——

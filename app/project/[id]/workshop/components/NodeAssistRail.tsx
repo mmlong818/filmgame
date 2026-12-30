@@ -2,10 +2,14 @@
 import { useState } from 'react'
 import type { Project, StoryNode, Character } from '@/lib/types/project'
 import type { AiActionState } from '@/lib/hooks/useAiAction'
+import type { WritersRoomProgress } from '@/lib/ai/writers-room/client'
+import { buildIncomingMap } from '@/lib/continuity/topology'
+import { resolveSceneCast, selectWritersRoomTier } from '@/lib/continuity/assembler'
 import { AssistRail, AssistSection } from '@/app/components/ui/assist-rail'
 import {
   inputClass,
   speakerColor,
+  PulseDot,
   AiActionButton,
   AiErrorNote,
   BufferedInput,
@@ -22,7 +26,9 @@ import { CharacterVoiceEntry } from './CharacterVoiceEntry'
 import type { NodeDraft, SceneAnalysisResult, SceneTensionResult, ChoiceSuggestion, ChoiceConsequenceResult } from './types'
 
 interface AiCollabProps {
+  project: Project
   selected: StoryNode
+  roomProgress: WritersRoomProgress | null
   aiEmotion: AiActionState
   aiDialogue: AiActionState
   aiChoices: AiActionState
@@ -37,21 +43,34 @@ interface AiCollabProps {
   onSceneAnalysis: () => void
   onSceneTension: () => void
   onDesignNode: () => void
+  onDesignNodeFullRoom: () => void
   onReviseDialogue: (instruction: string) => void
   onChoiceConsequence: (choiceIndex: number) => void
   aiErrorEntries: { key: string; hook: AiActionState }[]
 }
 
-// AI 协作卡：8 个单节点 AI 动作集中一处，各自独立 loading/中止/错误。
+function progressBarPct(p: WritersRoomProgress): number {
+  if (p.stage === 'fast_track') return 65
+  if (p.stage === 'break') return 22
+  if (p.stage === 'staff') {
+    const ratio = p.staffTotal > 0 ? p.staffDone / p.staffTotal : 0
+    return Math.round(28 + ratio * 50)
+  }
+  return 88
+}
+
+// AI 协作卡：后台静默编剧室统稿 + 单项诊断动作集中一处，各自独立 loading/中止/错误。
 function AiCollabCard(props: AiCollabProps) {
   const {
-    selected, aiEmotion, aiDialogue, aiChoices, aiSceneAnalysis, aiSceneTension,
+    project, selected, roomProgress, aiEmotion, aiDialogue, aiChoices, aiSceneAnalysis, aiSceneTension,
     aiChoiceConsequence, aiDesignNode, aiReviseDialogue,
     onFillEmotion, onWriteDialogue, onSuggestChoices, onSceneAnalysis, onSceneTension,
-    onDesignNode, onReviseDialogue, onChoiceConsequence, aiErrorEntries,
+    onDesignNode, onDesignNodeFullRoom, onReviseDialogue, onChoiceConsequence, aiErrorEntries,
   } = props
   const [choiceIdx, setChoiceIdx] = useState(0)
   const consequenceLoading = aiChoiceConsequence.loading === `choice_consequence:${choiceIdx}`
+  const incomingCount = (buildIncomingMap(project).get(selected.id) ?? []).length
+  const autoTier = selectWritersRoomTier(selected, incomingCount)
 
   return (
     <div className="bg-paper border border-line-soft p-3.5 space-y-3">
@@ -62,13 +81,37 @@ function AiCollabCard(props: AiCollabProps) {
           ))}
         </div>
       )}
+
+      {roomProgress && (
+        <div className="bg-paper-dim border border-inkblue/30 px-3 py-2 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-inkblue font-medium flex items-center gap-1.5">
+              <PulseDot />
+              <span>{roomProgress.label}</span>
+            </span>
+            <span className="text-[10px] text-pencil">
+              {roomProgress.tier === 'full_room' ? '四岗编剧室' : '连续性快写'}
+            </span>
+          </div>
+          <div className="w-full h-1 bg-line-soft overflow-hidden">
+            <div
+              className="h-full bg-inkblue transition-all duration-300"
+              style={{ width: `${progressBarPct(roomProgress)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-1.5">
+        <AiActionButton label="🎬 编剧室统稿此场" tone="vermilion" loading={aiDesignNode.loading === 'design_node'} onRun={onDesignNode} onCancel={aiDesignNode.cancel} />
+        {autoTier === 'fast_track' && (
+          <AiActionButton label="🏛 强制四岗深加工" tone="inkblue" loading={aiDesignNode.loading === 'design_node_full'} onRun={onDesignNodeFullRoom} onCancel={aiDesignNode.cancel} />
+        )}
+        <AiActionButton label="AI 连续性快写对白" loading={!!aiDialogue.loading} onRun={onWriteDialogue} onCancel={aiDialogue.cancel} />
         <AiActionButton label="AI 填写情感函数" loading={!!aiEmotion.loading} onRun={onFillEmotion} onCancel={aiEmotion.cancel} />
-        <AiActionButton label="AI 生成对白" loading={!!aiDialogue.loading} onRun={onWriteDialogue} onCancel={aiDialogue.cancel} />
         <AiActionButton label="AI 建议选项" loading={!!aiChoices.loading} onRun={onSuggestChoices} onCancel={aiChoices.cancel} />
         <AiActionButton label="场景分析" tone="amberink" loading={!!aiSceneAnalysis.loading} onRun={onSceneAnalysis} onCancel={aiSceneAnalysis.cancel} />
         <AiActionButton label="⚡ 场景张力诊断" tone="inkblue" loading={!!aiSceneTension.loading} onRun={onSceneTension} onCancel={aiSceneTension.cancel} />
-        <AiActionButton label="AI 设计此节点" tone="vermilion" loading={!!aiDesignNode.loading} onRun={onDesignNode} onCancel={aiDesignNode.cancel} />
       </div>
 
       {selected.dialogue.length > 0 && (
@@ -120,7 +163,7 @@ interface AiResultsProps {
   onCloseChoiceSuggestions: () => void
 }
 
-// AI 生成的设计草稿预览：确认前不进入正文，通过/丢弃/重新生成都在这里完成。
+// 编剧室统稿草稿预览：确认前不进入正文，通过/丢弃/重新生成都在这里完成。
 function DraftPreview({ draft, onCommit, onDiscard, onRegenerate }: {
   draft: NodeDraft
   onCommit: () => void
@@ -128,24 +171,39 @@ function DraftPreview({ draft, onCommit, onDiscard, onRegenerate }: {
   onRegenerate: () => void
 }) {
   return (
-    <div className="bg-paper border border-vermilion/30 border-l-[3px] border-l-vermilion p-3.5" style={{ boxShadow: 'var(--shadow-card)' }}>
-      <div className="flex items-center justify-between mb-2.5">
-        <p className="text-xs font-medium text-ink">AI 已生成设计方案</p>
-        <div className="flex gap-1.5">
+    <div className="bg-paper border border-vermilion/30 border-l-[3px] border-l-vermilion p-3.5 space-y-2.5" style={{ boxShadow: 'var(--shadow-card)' }}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <p className="text-xs font-medium text-ink">编剧室统稿草稿</p>
+          {draft.tier && (
+            <span className="text-[10px] px-1.5 py-0.5 bg-inkblue/10 text-inkblue">
+              {draft.tier === 'full_room' ? '四岗统稿' : '连续性快写'}
+            </span>
+          )}
+        </div>
+        <div className="flex gap-1.5 shrink-0">
           <button type="button" onClick={onDiscard} className="cursor-pointer text-[11px] border border-line text-ink-soft px-2 py-0.5 hover:bg-paper-dim">丢弃</button>
-          <button type="button" onClick={onRegenerate} className="cursor-pointer text-[11px] border border-line text-ink-soft px-2 py-0.5 hover:bg-paper-dim">重新生成</button>
-          <button type="button" onClick={onCommit} className="cursor-pointer text-[11px] bg-vermilion text-paper px-2 py-0.5 hover:bg-vermilion-deep">通过</button>
+          <button type="button" onClick={onRegenerate} className="cursor-pointer text-[11px] border border-line text-ink-soft px-2 py-0.5 hover:bg-paper-dim">重跑</button>
+          <button type="button" onClick={onCommit} className="cursor-pointer text-[11px] bg-vermilion text-paper px-2 py-0.5 hover:bg-vermilion-deep">采纳</button>
         </div>
       </div>
+
+      {draft.sceneHeader && (
+        <div className="text-[11px] font-bold uppercase text-ink-soft bg-paper-dim px-2 py-1 courier">
+          {draft.sceneHeader.interior}. {draft.sceneHeader.location} - {draft.sceneHeader.timeOfDay}
+        </div>
+      )}
+
       {draft.sceneDesc && (
-        <div className="mb-2">
-          <p className="text-[11px] font-medium text-ink-soft mb-1">场景描述预览</p>
+        <div>
+          <p className="text-[11px] font-medium text-ink-soft mb-1">场景描述</p>
           <p className="text-[11px] text-ink-soft bg-paper-dim p-2 leading-relaxed">{draft.sceneDesc}</p>
         </div>
       )}
+
       {draft.emotionFunction && (
-        <div className="mb-2">
-          <p className="text-[11px] font-medium text-ink-soft mb-1">情感函数预览</p>
+        <div>
+          <p className="text-[11px] font-medium text-ink-soft mb-1">情感函数</p>
           <div className="grid grid-cols-2 gap-1.5 text-[11px] text-ink-soft bg-paper-dim p-2">
             <span>进入：{draft.emotionFunction.emotionIn}</span>
             <span>离开：{draft.emotionFunction.emotionOut}</span>
@@ -154,7 +212,36 @@ function DraftPreview({ draft, onCommit, onDiscard, onRegenerate }: {
           </div>
         </div>
       )}
-      {draft.dialogue && (
+
+      {draft.beats && draft.beats.length > 0 ? (
+        <div>
+          <p className="text-[11px] font-medium text-ink-soft mb-1">视听节拍预览（{draft.beats.length} 拍）</p>
+          <div className="space-y-1.5 bg-paper-dim p-2 max-h-72 overflow-y-auto">
+            {draft.beats.map((beat, i) => (
+              <div key={beat.id || i} className="text-[11px] text-ink-soft leading-relaxed">
+                {beat.conditions && (
+                  <span className="text-[10px] text-amberink bg-amberink/10 px-1 py-0.5 mr-1">
+                    若 {beat.conditions}
+                  </span>
+                )}
+                {beat.kind === 'action' ? (
+                  <span className="text-inkblue">
+                    【动作{beat.shot ? `/${beat.shot}` : ''}】{beat.text}
+                    {beat.sfx ? `（音效：${beat.sfx}）` : ''}
+                  </span>
+                ) : (
+                  <>
+                    <span className="font-medium text-ink">{beat.speaker}</span>
+                    {beat.emotion && <span className="text-pencil">（{beat.emotion}）</span>}
+                    <span className="text-pencil mx-1">·</span>
+                    <span>{beat.text}</span>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : draft.dialogue ? (
         <div>
           <p className="text-[11px] font-medium text-ink-soft mb-1">对白预览</p>
           <div className="space-y-1 bg-paper-dim p-2">
@@ -166,6 +253,18 @@ function DraftPreview({ draft, onCommit, onDiscard, onRegenerate }: {
               </div>
             ))}
           </div>
+        </div>
+      ) : null}
+
+      {draft.continuity && (draft.continuity.entrySituation || draft.continuity.exitHook) && (
+        <div className="border-t border-line-soft pt-2 text-[11px] text-ink-soft space-y-1">
+          <p className="font-medium text-ink">动态场记交接</p>
+          {draft.continuity.entrySituation && (
+            <p><span className="text-pencil">承接前情：</span>{draft.continuity.entrySituation}</p>
+          )}
+          {draft.continuity.exitHook && (
+            <p><span className="text-vermilion">留钩下场：</span>{draft.continuity.exitHook}</p>
+          )}
         </div>
       )}
     </div>
@@ -210,35 +309,38 @@ interface NodeParamsProps {
   onCloseVoice: () => void
 }
 
-// 出场角色参考卡：wound/lie/声纹——与情感函数、对白无关的"关于角色"参考信息，随节点参数一起收进辅助区。
+// 出场角色参考卡：按连续性装配器 resolveSceneCast 展示真实在场角色的深层档案与声纹禁词。
 function CastCard({ project, selected, voiceOpenCharId, voiceLoadingIds, onToggleVoice, onGenerateVoice, onCloseVoice }: NodeParamsProps) {
   if (project.characters.length === 0) return null
-  const speakersInNode = [...new Set(selected.dialogue.map(d => d.speaker).filter(Boolean))]
-  const relevantChars = project.characters.filter(c => speakersInNode.includes(c.name) || project.characters.length <= 3)
+  const incomingMap = buildIncomingMap(project)
+  const relevantChars = resolveSceneCast(project, selected, incomingMap.get(selected.id) ?? [])
   if (relevantChars.length === 0) return null
 
   return (
     <div>
-      <label className="text-xs text-pencil block mb-1.5">出场角色</label>
+      <label className="text-xs text-pencil block mb-1.5">本场角色知识档案</label>
       <div className="space-y-1.5">
         {relevantChars.map(ch => (
-          <div key={ch.id} className="bg-paper-dim border border-line-soft px-3 py-2">
+          <div key={ch.id} className="bg-paper-dim border border-line-soft px-3 py-2 space-y-0.5">
             <div className="flex items-center gap-2 mb-1">
               <span className={`text-xs font-bold ${speakerColor(ch.name)}`}>{ch.name}</span>
               <span className="text-[10px] text-pencil">{ch.role}</span>
-              {speakersInNode.includes(ch.name) && (
-                <CharacterVoiceEntry
-                  character={ch}
-                  open={voiceOpenCharId === ch.id}
-                  loading={voiceLoadingIds.has(ch.id)}
-                  onToggle={() => onToggleVoice(ch.id)}
-                  onGenerate={() => onGenerateVoice(ch)}
-                  onClose={onCloseVoice}
-                />
-              )}
+              <CharacterVoiceEntry
+                character={ch}
+                open={voiceOpenCharId === ch.id}
+                loading={voiceLoadingIds.has(ch.id)}
+                onToggle={() => onToggleVoice(ch.id)}
+                onGenerate={() => onGenerateVoice(ch)}
+                onClose={onCloseVoice}
+              />
             </div>
             {ch.wound && <p className="text-[11px] text-ink-soft leading-snug"><span className="text-vermilion font-medium">伤痛：</span>{ch.wound}</p>}
             {ch.lie && <p className="text-[11px] text-ink-soft leading-snug"><span className="text-amberink font-medium">谎言：</span>{ch.lie}</p>}
+            {ch.secrets && ch.secrets.length > 0 && <p className="text-[11px] text-ink-soft leading-snug"><span className="text-inkblue font-medium">底牌：</span>{ch.secrets.join('；')}</p>}
+            {ch.blindSpots && ch.blindSpots.length > 0 && <p className="text-[11px] text-ink-soft leading-snug"><span className="text-pencil font-medium">盲区：</span>{ch.blindSpots.join('；')}</p>}
+            {ch.voiceProfile?.forbidden_words && ch.voiceProfile.forbidden_words.length > 0 && (
+              <p className="text-[10px] text-vermilion/80 leading-snug">禁词：{ch.voiceProfile.forbidden_words.join(' / ')}</p>
+            )}
             {ch.voiceProfile?.sample_lines && ch.voiceProfile.sample_lines.length > 0 && (
               <p className="text-[11px] text-pencil italic mt-0.5">&quot;{ch.voiceProfile.sample_lines[0]}&quot;</p>
             )}
@@ -348,6 +450,48 @@ function NodeParamsCard(props: NodeParamsProps) {
 
       <CastCard {...props} />
       <ExploreSettings {...props} />
+
+      <div className="space-y-2 pt-2 border-t border-line-soft">
+        <label className="text-xs text-pencil block">动态场记账本（前后场衔接）</label>
+        <div>
+          <span className="text-[11px] text-pencil block mb-0.5">前情承接局势</span>
+          <BufferedInput
+            key={`entry-${selected.id}`}
+            value={selected.continuity?.entrySituation ?? ''}
+            onCommit={v =>
+              updateNode(selected.id, {
+                continuity: {
+                  entrySituation: v,
+                  exitHook: selected.continuity?.exitHook ?? '',
+                  revealedFacts: selected.continuity?.revealedFacts,
+                  characterShifts: selected.continuity?.characterShifts,
+                },
+              })
+            }
+            className={inputClass}
+            placeholder="开场瞬间人物刚刚经历了什么…"
+          />
+        </div>
+        <div>
+          <span className="text-[11px] text-pencil block mb-0.5">离场留钩（交接给下一场）</span>
+          <BufferedInput
+            key={`exit-${selected.id}`}
+            value={selected.continuity?.exitHook ?? ''}
+            onCommit={v =>
+              updateNode(selected.id, {
+                continuity: {
+                  entrySituation: selected.continuity?.entrySituation ?? '',
+                  exitHook: v,
+                  revealedFacts: selected.continuity?.revealedFacts,
+                  characterShifts: selected.continuity?.characterShifts,
+                },
+              })
+            }
+            className={inputClass}
+            placeholder="本场结束时留下的悬念、动作或未尽话头…"
+          />
+        </div>
+      </div>
 
       <div>
         <label className="text-xs text-pencil block mb-1">设计备注</label>

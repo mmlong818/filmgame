@@ -86,12 +86,17 @@ const ACTION_OUTPUT_NEED: Record<string, number> = {
   'branches:generate': 16000,
   // 规模方案：多套方案并列
   'scale:generate': 8000,
-  // 单节点动作：对白最长约 2K
+  // 单节点动作：对白最长约 2K；编剧室统稿含动作镜头+对白+场记约 3K~5K
   'workshop:write_dialogue': 6000,
   'workshop:revise_dialogue': 6000,
+  'writers_room:break': 4000,
+  'writers_room:staff': 5000,
+  'writers_room:synthesize': 10000,
+  'writers_room:fast_track': 8000,
   'validate:report': 8000,
   'validate:director_review': 8000,
   'world:endings_design': 6000,
+  'world:suggest_bible': 6000,
 }
 /** 未列出的动作（单字段补全、建议类）默认预算 */
 const DEFAULT_ACTION_NEED = 4000

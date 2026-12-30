@@ -36,7 +36,7 @@ ${issueText}
       const endingHints = endings.length > 0
         ? `\n【结局线参考】\n${endings.map(e => `${e.title}：${e.triggerCondition}`).join('\n')}\n角色设计要能支撑以上结局路线的差异。`
         : ''
-      return `你是互动影游角色设计师。根据世界设定生成2-4个主要角色，输出JSON。
+      return `你是互动影游角色设计师。根据世界设定生成3-4个主要角色（含角色设定知识库字段），输出JSON。
 禁止输出JSON以外的任何内容，禁止Markdown代码块，字段名必须与模板完全一致。
 
 【故事核】${wa.storyCore ?? ''}
@@ -47,10 +47,36 @@ ${endingHints}
 【要求】
 - 必须有1个主角(protagonist)，其余为对立角色(antagonist)/支线角色(support)
 - 每个角色的wound/lie/want/need要与故事核产生张力
-- 角色之间的关系要能自然制造冲突
+- bio：一句话概括角色前史与职业/身份底色
+- secrets：该角色刻意隐瞒的秘密或独占知情项（1-2条）
+- blindSpots：该角色开局绝对不知情的关键事实（1-2条，用于编剧室防上帝视角台词穿帮）
 
 【输出模板】
-{"characters":[{"name":"角色名","role":"protagonist","motivation":"核心动机","relationship":"与主线的关系","wound":"心理伤痛（过去的创伤）","lie":"内心谎言（用来保护自己的错误信念）","want":"外部欲望（想得到什么）","need":"内在需求（真正需要什么）"},{"name":"角色名","role":"antagonist","motivation":"...","relationship":"...","wound":"...","lie":"...","want":"...","need":"..."}]}
+{"characters":[{"name":"角色名","role":"protagonist","motivation":"核心动机","relationship":"与主线的关系","bio":"前史底色","wound":"心理伤痛（过去的创伤）","lie":"内心谎言（用来保护自己的错误信念）","want":"外部欲望（想得到什么）","need":"内在需求（真正需要什么）","secrets":["隐瞒的秘密"],"blindSpots":["开局不知情的真相"]},{"name":"角色名","role":"antagonist","motivation":"...","relationship":"...","bio":"...","wound":"...","lie":"...","want":"...","need":"...","secrets":["..."],"blindSpots":["..."]}]}
+
+输出：`
+    },
+
+    'world:suggest_bible': (c) => {
+      const wa = (c.worldAnchor ?? c) as Record<string, unknown>
+      const chars = (c.characters ?? []) as Array<{name:string;role:string;motivation?:string;secrets?:string[]}>
+      const charList = chars.map(ch => `- ${ch.name}（${ch.role}）：${ch.motivation ?? ''}${ch.secrets?.length ? `｜秘密：${ch.secrets.join('；')}` : ''}`).join('\n')
+      return `你是美剧编剧室的设定圣经统筹（Story Bible Editor）。根据世界设定与角色阵容，构建【人物关系张力矩阵】与【关键线索/道具辞典】，输出纯JSON。
+禁止输出JSON以外的任何内容，禁止Markdown代码块。
+
+【故事核】${wa.storyCore ?? ''}
+【主题】${wa.theme ?? ''}
+【类型】${wa.genre ?? ''}
+【世界规则】${wa.worldRules ?? ''}
+【角色阵容】
+${charList || '暂无角色'}
+
+【设计要求】
+1. relations（3-6条关键有向关系边）：fromName与toName必须严格使用上方角色阵容中的原名。写出表面公开态度（publicStance）、私下潜台词暗流（privateTension）以及筹码/把柄（leverage）。
+2. loreEntries（4-6条核心设定/线索/道具/关键地点，category只能取 rule / clue / item / location）：写出表面已知描述（summary）以及尚未揭晓的深层隐藏真相（secretTruth，未揭晓前编剧室会严防角色提前说漏）。
+
+【输出模板】
+{"relations":[{"fromName":"角色A","toName":"角色B","publicStance":"表面关怀下属的督导","privateTension":"担心她精神崩溃拖累部门升迁","leverage":"握有她去年的误警处分记录"}],"loreEntries":[{"name":"七号旧档案柜","category":"clue","summary":"调度中心地下室封存三年前悬案录音的铁柜","secretTruth":"柜内磁带已被人消磁替换，真正的备份在凯的车里"}]}
 
 输出：`
     },

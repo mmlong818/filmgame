@@ -17,11 +17,11 @@ function minimalDoc(overrides = {}) {
   }
 }
 
-test('CURRENT_SCHEMA_VERSION 为 2', () => {
-  assert.equal(CURRENT_SCHEMA_VERSION, 2)
+test('CURRENT_SCHEMA_VERSION 为 3', () => {
+  assert.equal(CURRENT_SCHEMA_VERSION, 3)
 })
 
-test('MIGRATIONS 注册了 1→2（引用层），且链条连续到 CURRENT_SCHEMA_VERSION', () => {
+test('MIGRATIONS 注册了 1→2→3，且链条连续到 CURRENT_SCHEMA_VERSION', () => {
   for (let v = 1; v < CURRENT_SCHEMA_VERSION; v++) assert.equal(typeof MIGRATIONS[v], 'function', `缺 ${v}→${v + 1}`)
 })
 
@@ -72,6 +72,36 @@ test('migrateProject: 最小文档迁移后 schemaVersion===CURRENT_SCHEMA_VERSI
 
   const result = ProjectSchema.safeParse(migrated)
   assert.equal(result.success, true, result.success ? '' : JSON.stringify(result.error?.issues))
+})
+
+test('migrateProject: 1→2→3 升级节点派生 beats 与 castIds，原文 sceneDesc / dialogue 逐字节不变且幂等', () => {
+  const doc = minimalDoc({
+    characters: [{ id: 'c_ella', name: '艾拉', role: 'protagonist', motivation: '救人', relationship: '调度员' }],
+    nodes: [{
+      id: 'n1', actId: 'a1', title: '红灯', type: 'start', order: 0,
+      position: { x: 0, y: 0 },
+      emotionFunction: { emotionIn: '疲惫', emotionOut: '警觉', playerEmotion: '紧张', tension: 6 },
+      systemFunction: { variablesRead: [], variablesWrite: [], requirements: '' },
+      sceneDesc: '顶灯闪烁，手指悬在接听键上方。',
+      dialogue: [{ id: 'd1', speaker: '艾拉', emotion: '克制', text: '这里是 911。' }],
+      choices: [],
+      durationSeconds: 60,
+      notes: '',
+    }],
+  })
+  const migrated = migrateProject(doc)
+  assert.equal(migrated.schemaVersion, 3)
+  assert.deepEqual(migrateProject(migrated), migrated, '迁移必须幂等')
+  assert.equal(ProjectSchema.safeParse(migrated).success, true)
+
+  const n = migrated.nodes[0]
+  assert.equal(n.sceneDesc, '顶灯闪烁，手指悬在接听键上方。')
+  assert.equal(n.dialogue[0].text, '这里是 911。')
+  assert.deepEqual(n.castIds, ['c_ella'])
+  assert.equal(n.beats.length, 2)
+  assert.equal(n.beats[0].kind, 'action')
+  assert.equal(n.beats[1].kind, 'dialogue')
+  assert.equal(n.beats[1].speakerId, 'c_ella')
 })
 
 test('migrateProject: 完全空对象（无 id/title 等）迁移后仍无法通过 ProjectSchema（不静默放宽必填字段）', () => {

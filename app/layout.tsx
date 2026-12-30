@@ -1,14 +1,7 @@
 import type { Metadata } from 'next'
-import { Courier_Prime } from 'next/font/google'
 import './globals.css'
 import { ToastProvider } from './components/toast'
 import { CommandPalette } from './components/command-palette'
-
-const courierPrime = Courier_Prime({
-  weight: ['400', '700'],
-  subsets: ['latin'],
-  variable: '--font-courier-prime',
-})
 
 export const metadata: Metadata = {
   title: '影游设计工具',
@@ -18,7 +11,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN">
-      <body className={`${courierPrime.variable} min-h-screen`}>
+      <body className="min-h-screen">
         <ToastProvider>
           {children}
           <CommandPalette />

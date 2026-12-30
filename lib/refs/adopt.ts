@@ -2,9 +2,9 @@
 // 改名之前，把所有此刻能按名字唯一解析到某个变量/角色的未绑定引用先绑上 id——之后改名只动名字表，
 // 引用经 refLabel / speakerLabel 自动跟随；原文串一个字节不动，因此 id 层仍可从串重建（回滚安全）。
 // 顺带也把「变量是绑定之后才登记的」这类历史遗留未绑定引用一并收拢。
-import type { Project, Choice, Ending, StoryNode } from '../types/project.ts'
+import type { Project, Choice, Ending, StoryNode, StoryBeat } from '../types/project.ts'
 import type { CondNode, EffectItem } from './types.ts'
-import { choiceCond, choiceEffects, endingCond } from './access.ts'
+import { choiceCond, choiceEffects, endingCond, beatCond } from './access.ts'
 import { resolveVariable, resolveCharacter } from './resolve.ts'
 
 type Vars = Project['variables']
@@ -42,6 +42,12 @@ function adoptChoice(c: Choice, variables: Vars): Choice | null {
   return cond.changed || eff.changed || missing ? { ...c, cond: cond.node, effects: eff.items } : null
 }
 
+function adoptBeatCond(b: StoryBeat, variables: Vars): StoryBeat | null {
+  if (!(b.conditions ?? '').trim()) return null
+  const cond = adoptCond(beatCond(b, variables), variables)
+  return cond.changed || b.cond === undefined ? { ...b, cond: cond.node } : null
+}
+
 function adoptEnding(e: Ending, variables: Vars): Ending | null {
   const cond = adoptCond(endingCond(e, variables), variables)
   let changed = cond.changed || e.cond === undefined
@@ -62,9 +68,10 @@ export function adoptUnboundVariableRefs(project: Project): Project | null {
   const nodes = project.nodes.map((n): StoryNode => {
     let nodeChanged = false
     const choices = n.choices.map(c => { const a = adoptChoice(c, variables); if (a) nodeChanged = true; return a ?? c })
+    const beats = n.beats?.map(b => { const a = adoptBeatCond(b, variables); if (a) nodeChanged = true; return a ?? b })
     if (!nodeChanged) return n
     changed = true
-    return { ...n, choices }
+    return { ...n, choices, ...(beats ? { beats } : {}) }
   })
   const endings = project.endings.map(e => { const a = adoptEnding(e, variables); if (a) changed = true; return a ?? e })
   return changed ? { ...project, nodes, endings } : null
@@ -84,9 +91,16 @@ export function adoptUnboundSpeakers(project: Project): Project | null {
       nodeChanged = true
       return { ...l, speakerId: r.item.id }
     })
+    const beats = n.beats?.map((b): StoryBeat => {
+      if (b.kind !== 'dialogue' || !b.speaker || (b.speakerId && ids.has(b.speakerId))) return b
+      const r = resolveCharacter(characters, b.speaker)
+      if (r.kind !== 'bound') return b
+      nodeChanged = true
+      return { ...b, speakerId: r.item.id }
+    })
     if (!nodeChanged) return n
     changed = true
-    return { ...n, dialogue }
+    return { ...n, dialogue, ...(beats ? { beats } : {}) }
   })
   return changed ? { ...project, nodes } : null
 }

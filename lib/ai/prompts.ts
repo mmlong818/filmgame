@@ -1,11 +1,11 @@
-import type { Phase } from '@/lib/types/phase'
-import type { PromptContext } from './prompts/shared'
-import { worldPrompts } from './prompts/world'
-import { scalePrompts } from './prompts/scale'
-import { structurePrompts } from './prompts/structure'
-import { branchesPrompts } from './prompts/branches'
-import { workshopPrompts } from './prompts/workshop'
-import { validatePrompts } from './prompts/validate'
+import type { Phase } from '../types/phase.ts'
+import type { PromptContext } from './prompts/shared.ts'
+import { worldPrompts } from './prompts/world.ts'
+import { scalePrompts } from './prompts/scale.ts'
+import { structurePrompts } from './prompts/structure.ts'
+import { branchesPrompts } from './prompts/branches.ts'
+import { workshopPrompts } from './prompts/workshop.ts'
+import { validatePrompts } from './prompts/validate.ts'
 
 export function buildPrompt(phase: Phase | string, action: string, context: PromptContext): string {
   const key = `${phase}:${action}`

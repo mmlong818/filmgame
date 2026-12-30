@@ -3,14 +3,14 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { BaseCallbackHandler } from '@langchain/core/callbacks/base'
 import { RunCollectorCallbackHandler } from '@langchain/core/tracers/run_collector'
 import { z } from 'zod'
-import { buildPrompt } from './prompts'
-import { createModel } from './lc-providers'
-import { DEFAULT_TIMEOUT_MS } from './config'
-import { loadServerAIConfig } from './server-config'
-import { SCHEMA_REGISTRY } from './schemas'
-import { RETRY_SUFFIX } from './lc-cli-model'
-import type { Phase } from '@/lib/types/phase'
-import type { AiMode } from '@/lib/types/project'
+import { buildPrompt } from './prompts.ts'
+import { createModel } from './lc-providers.ts'
+import { DEFAULT_TIMEOUT_MS } from './config.ts'
+import { loadServerAIConfig } from './server-config.ts'
+import { SCHEMA_REGISTRY } from './schemas.ts'
+import { RETRY_SUFFIX } from './lc-cli-model.ts'
+import type { Phase } from '../types/phase.ts'
+import type { AiMode } from '../types/project.ts'
 
 /** 取当前已知的 root run id：优先用无 parent 的 run，否则任一已完成 run 的 trace_id 也指向根 run */
 export function getRunId(collector: RunCollectorCallbackHandler): string | null {
@@ -119,20 +119,56 @@ export interface ChainRunOptions {
   signal?: AbortSignal
 }
 
-// 模块级缓存，避免每次请求重新创建 LangChain 实例导致内存泄漏
-let cachedModel: BaseChatModel | null = null
-let cachedCacheKey = ''
+// 有界多槽缓存（上限 16）：编剧室四岗并行时不同 actionKey 同时在飞，单槽缓存会来回抖动失效
+const modelCache = new Map<string, BaseChatModel>()
+const MODEL_CACHE_LIMIT = 16
 
 async function getModel(timeoutMs: number, mode?: AiMode, actionKey?: string): Promise<{ model: BaseChatModel; provider: string }> {
   const config = await loadServerAIConfig()
-  // actionKey 必须进缓存键：输出预算按动作分配（整章生成 16K vs 单字段补全 4K），
-  // 不入键会让后一个动作复用前一个动作的预算实例
   const cacheKey = `${config.provider}:${config.apiKey ?? ''}:${config.baseUrl ?? ''}:${config.model ?? ''}:${config.modelFast ?? ''}:${config.modelThinking ?? ''}:${mode ?? ''}:${timeoutMs}:${actionKey ?? ''}`
-  if (!cachedModel || cachedCacheKey !== cacheKey) {
-    cachedModel = createModel(config, { timeoutMs, mode, actionKey })
-    cachedCacheKey = cacheKey
+  const hit = modelCache.get(cacheKey)
+  if (hit) return { model: hit, provider: config.provider }
+  const created = createModel(config, { timeoutMs, mode, actionKey })
+  if (modelCache.size >= MODEL_CACHE_LIMIT) {
+    const oldest = modelCache.keys().next().value
+    if (oldest !== undefined) modelCache.delete(oldest)
   }
-  return { model: cachedModel, provider: config.provider }
+  modelCache.set(cacheKey, created)
+  return { model: created, provider: config.provider }
+}
+
+export interface DirectPromptRunOptions<T> {
+  actionKey: string
+  prompt: string
+  schema: z.ZodType<T>
+  timeoutMs?: number
+  mode?: AiMode
+  signal?: AbortSignal
+  callbacks?: BaseCallbackHandler[]
+}
+
+/** 供编剧室多智能体节点直接按自定义 prompt + Zod schema 调用模型（共享截断检测、CLI 重试与结构化输出） */
+export async function invokePromptWithSchema<T>(opts: DirectPromptRunOptions<T>): Promise<T> {
+  const { actionKey, prompt, schema, timeoutMs = DEFAULT_TIMEOUT_MS, mode, signal, callbacks = [] } = opts
+  const { model, provider } = await getModel(timeoutMs, mode, actionKey)
+  if (provider === 'claude_cli') {
+    return (await runWithCliRetry(model, prompt, schema, callbacks, signal)) as T
+  }
+  try {
+    return (await runWithStructuredOutput(
+      model,
+      prompt,
+      schema,
+      callbacks,
+      { ...(provider === 'gemini' ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) },
+    )) as T
+  } catch (err) {
+    // 兼容部分自定义 OpenAI 兼容网关不支持 json_schema tool/response_format：自动降级为纯文本 JSON 提取 + 校验
+    if (provider === 'custom' && !(signal?.aborted)) {
+      return (await runWithCliRetry(model, prompt, schema, callbacks, signal, 2)) as T
+    }
+    throw err
+  }
 }
 
 export interface ChainRunResult {
@@ -150,21 +186,20 @@ export async function runChain(opts: ChainRunOptions): Promise<ChainRunResult> {
   }
 
   const prompt = buildPrompt(phase as Phase, action, context)
-  const { model, provider } = await getModel(timeoutMs, mode, key)
   const collector = new RunCollectorCallbackHandler()
 
   try {
-    const result = provider === 'claude_cli'
-      ? await runWithCliRetry(model, prompt, schema, [collector], signal)
-      : await runWithStructuredOutput(
-          model, prompt, schema, [collector],
-          // @langchain/google-genai 的 ChatGoogleGenerativeAI 构造函数不支持 timeout 字段，
-          // 借助 LangChain 通用的 RunnableConfig.timeout（invoke 时转换为 AbortSignal.timeout）兜底
-          { ...(provider === 'gemini' ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }
-        )
+    const result = await invokePromptWithSchema({
+      actionKey: key,
+      prompt,
+      schema,
+      timeoutMs,
+      mode,
+      signal,
+      callbacks: [collector],
+    })
     return { result, runId: getRunId(collector) }
   } catch (err) {
-    // 捕获失败时也附上已知 runId，供路由层错误响应回传（便于按 trace 定位失败请求）
     if (err instanceof Error) (err as Error & { runId?: string | null }).runId = getRunId(collector)
     throw err
   }
