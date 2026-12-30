@@ -12,7 +12,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "db:seed": "node scripts/seed-db.mjs",
-    "db:migrate-json": "node scripts/migrate-json-to-db.mjs"
+    "db:migrate-json": "node scripts/migrate-json-to-db.mjs",
+    "showcase": "node scripts/run-v1-showcase.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.81.0",
