@@ -2,9 +2,9 @@
 // 被两处共用：scripts/seed-db.mjs（命令行灌库）与项目列表页「打开示例项目」入口（FR-1）。
 // 固定 id，故意不用 nanoid(8)（那是运行时新建项目用的），避免和用户后续新建的
 // 项目 id 撞车，同时让幂等判断（"同 id 已存在则跳过 / 直接打开"）可预期。
-import { ProjectSchema } from '@/lib/schema/project'
-import { migrateProject } from '@/lib/schema/migrations'
-import type { Project } from '@/lib/types/project'
+import { ProjectSchema } from '../schema/project.ts'
+import { migrateProject } from '../schema/migrations.ts'
+import type { Project } from '../types/project.ts'
 
 export const SEED_PROJECT_ID = 'seed-demo-01'
 

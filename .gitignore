@@ -56,9 +56,10 @@ data/projects/*.json
 data/projects/*.json.tmp
 data/projects/*.json.bak
 
-# user settings (contains API keys)
+# user settings (contains API keys) and local embedded PGlite data
 data/settings.json
 data/archive/
+data/pglite/
 
 # real-world check artifacts (local evidence, not app content)
 /public/rwc

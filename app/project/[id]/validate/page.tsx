@@ -5,7 +5,6 @@ import Link from 'next/link'
 import { useProjectStore } from '@/lib/store/projectStore'
 import { pushUndo, undo } from '@/lib/store/history'
 import { runValidation } from '@/lib/validation/engine'
-import { exportProjectJson, exportInk } from '@/lib/persistence'
 import { useToast } from '@/app/components/toast'
 import { aiJson } from '@/lib/ai/client'
 import { useAiAction, type AiActionState } from '@/lib/hooks/useAiAction'
@@ -18,7 +17,9 @@ import { SkeletonPage } from '@/app/components/ui/skeleton'
 import { AssistRail, AssistSection } from '@/app/components/ui/assist-rail'
 import type { ValidationReport, ValidationIssue, ValidationQuickFix, IssueLevel, DirectorReview, Project, StoryNode, NodeType } from '@/lib/types/project'
 import { stripWorkflowTags } from '@/lib/ui/endingLabel'
+import { exportPlayableHtml } from '@/lib/export/downloads'
 import { SimulationPanel } from './SimulationPanel'
+import { ExportSuitePanel } from './ExportSuiteModal'
 
 type TuneConditionFix = Extract<ValidationQuickFix, { kind: 'tune_condition' }>
 
@@ -31,6 +32,7 @@ export default function ValidatePage() {
   const { project, setValidationReport, clearStaleFlag, setDirectorReview, updateChoice, updateEnding } = useProjectStore()
   const [aiSuggestions, setAiSuggestions] = useState<AiReportResult | null>(null)
   const [directorReview, setLocalDirectorReview] = useState<DirectorReview | null>(() => project?.directorReview ?? null)
+  const [exportSuiteOpen, setExportSuiteOpen] = useState(false)
   const aiReport = useAiAction()
   const aiDirector = useAiAction()
   const { toast } = useToast()
@@ -115,19 +117,32 @@ export default function ValidatePage() {
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* ── 核心产出区 ── */}
         <section aria-label="核心产出区" className="flex-1 min-w-0">
-          <div className="flex justify-end gap-2 mb-4">
+          <div className="flex flex-wrap justify-end gap-2 mb-4">
             <Button variant="primary" onClick={handleValidate}>运行校验</Button>
             {report && (
               <>
-                <Button variant="secondary" onClick={() => { exportProjectJson(project); toast('JSON 已导出', 'info') }}>
-                  导出 JSON
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    exportPlayableHtml(project)
+                    toast('独立可玩样片 (.html) 已导出，双击即可离线游玩', 'success')
+                  }}
+                >
+                  导出可玩样片 (.html)
                 </Button>
-                <Button variant="secondary" onClick={() => { exportInk(project); toast('.ink 文件已导出', 'info') }}>
-                  导出 .ink
+                <Button
+                  variant="secondary"
+                  onClick={() => setExportSuiteOpen(o => !o)}
+                >
+                  {exportSuiteOpen ? '收起工业交付 ▴' : '四件套工业交付 ▾'}
                 </Button>
               </>
             )}
           </div>
+
+          {exportSuiteOpen && (
+            <ExportSuitePanel project={project} onClose={() => setExportSuiteOpen(false)} />
+          )}
 
           {!report ? (
             <div className="paper-sheet border border-dashed border-line text-center py-16 text-pencil">

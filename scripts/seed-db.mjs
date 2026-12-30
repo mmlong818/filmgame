@@ -36,13 +36,12 @@ function loadDatabaseUrlFromEnvFile() {
   return undefined
 }
 
-process.env.DATABASE_URL =
-  process.env.DATABASE_URL ??
-  loadDatabaseUrlFromEnvFile() ??
-  'postgres://filmgame:filmgame@localhost:5432/filmgame'
+const configuredDbUrl = process.env.DATABASE_URL ?? loadDatabaseUrlFromEnvFile()
+if (configuredDbUrl) {
+  process.env.DATABASE_URL = configuredDbUrl
+}
 
-// lib/db/index.ts 在模块加载时读取 process.env.DATABASE_URL 建立连接池，
-// 必须在动态 import 仓储层之前把 env 设置好。
+// lib/db/index.ts 未配置 DATABASE_URL 时自动启用本地 PGlite（data/pglite），配置了 postgres:// 时直连外部 Postgres。
 const { getProject, saveProject } = await import('../lib/db/projects.ts')
 const { pool } = await import('../lib/db/index.ts')
 // 示例项目内容与项目列表页「打开示例项目」共用同一份定义（lib/seed/demoProject.ts）
