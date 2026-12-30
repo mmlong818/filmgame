@@ -1,5 +1,5 @@
 import { HumanMessage } from '@langchain/core/messages'
-import { ClaudeCLIModel } from './lc-cli-model'
+import { ClaudeCLIModel, GeminiCLIModel } from './lc-cli-model'
 import type { AIProvider } from './config'
 import { assertPublicHttpUrl } from '@/lib/server/url-guard'
 
@@ -32,7 +32,7 @@ export interface TestConnectionResult {
 }
 
 // OpenAI /v1/models 返回的列表混有语音/嵌入/绘图等非对话模型，按 id 关键字过滤掉明显不可用于对话的项。
-const OPENAI_NON_CHAT_PATTERN = /whisper|tts|embedding|dall-e|moderation/i
+const OPENAI_NON_CHAT_PATTERN = /whisper|transcribe|tts|embedding|dall-e|image|moderation|realtime|live/i
 
 function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '')
@@ -61,8 +61,8 @@ function isAbortError(err: unknown): boolean {
 export async function discoverModels(input: DiscoverModelsInput): Promise<DiscoverModelsResult> {
   const { provider, apiKey, baseUrl } = input
 
-  if (provider === 'claude_cli') {
-    return { ok: false, status: 400, error: 'Claude 订阅模式（CLI）不支持模型列表拉取' }
+  if (provider === 'claude_cli' || provider === 'gemini_cli') {
+    return { ok: false, status: 400, error: 'CLI 订阅模式不支持模型列表拉取' }
   }
   if (provider !== 'custom' && !apiKey) {
     return { ok: false, status: 400, error: '缺少 API Key' }
@@ -145,10 +145,38 @@ export async function discoverModels(input: DiscoverModelsInput): Promise<Discov
   }
 }
 
-/** 用当前表单配置发一条最小消息做连接测试；claude_cli 改为探测本机 CLI（不需要 key）。 */
+/** 用当前表单配置发一条最小消息做连接测试；CLI 订阅模式改为探测本机 CLI（不需要 key）。 */
 export async function testConnection(input: TestConnectionInput): Promise<TestConnectionResult> {
   const { provider, apiKey, baseUrl, model } = input
   const start = Date.now()
+
+  if (provider === 'gemini_cli') {
+    try {
+      const cli = new GeminiCLIModel({ timeoutMs: CLI_TEST_TIMEOUT_MS, model })
+      await cli.invoke([new HumanMessage('hi')])
+      return { ok: true, latencyMs: Date.now() - start }
+    } catch (err) {
+      const latencyMs = Date.now() - start
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.startsWith('no_cli:')) {
+        return {
+          ok: false,
+          latencyMs,
+          error: '未检测到本机 Gemini CLI',
+          hint: '请在本机安装 @google/gemini-cli 并使用 Google 会员账号登录（远端沙盒不支持浏览器登录 CLI）',
+        }
+      }
+      if (msg.startsWith('timeout:')) {
+        return {
+          ok: false,
+          latencyMs,
+          error: 'Gemini CLI 响应超时',
+          hint: '请确认已完成 Google 账号 OAuth 登录，或稍后重试',
+        }
+      }
+      return { ok: false, latencyMs, error: msg, hint: '请检查 Gemini CLI 登录状态' }
+    }
+  }
 
   if (provider === 'claude_cli') {
     try {
@@ -204,14 +232,20 @@ export async function testConnection(input: TestConnectionInput): Promise<TestCo
         })
         break
 
-      case 'openai':
+      case 'openai': {
+        const isReasoning = /^(gpt-6|o[134])/i.test(model)
         res = await fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ model, max_tokens: 8, messages: [{ role: 'user', content: 'hi' }] }),
+          body: JSON.stringify({
+            model,
+            ...(isReasoning ? { max_completion_tokens: 32 } : { max_tokens: 8 }),
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
           signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
         })
         break
+      }
 
       case 'gemini':
         res = await fetch(

@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { withAuth } from '@/lib/server/auth'
 import { testConnection } from '@/lib/ai/model-discovery'
+import { getEnvApiKeyForProvider } from '@/lib/ai/server-config'
 
 const BodySchema = z.object({
-  provider: z.enum(['claude_cli', 'anthropic', 'openai', 'gemini', 'custom']),
+  provider: z.enum(['gemini_cli', 'claude_cli', 'gemini', 'anthropic', 'openai', 'custom']),
   apiKey: z.string().max(256).optional(),
   baseUrl: z.string().url().max(512).optional(),
   model: z.string().max(128).optional(),
@@ -17,7 +18,8 @@ export const POST = withAuth(async (req: NextRequest) => {
     if (!parsed.success) {
       return NextResponse.json({ ok: false, error: 'invalid request' }, { status: 400 })
     }
-    const result = await testConnection(parsed.data)
+    const apiKey = parsed.data.apiKey || getEnvApiKeyForProvider(parsed.data.provider)
+    const result = await testConnection({ ...parsed.data, apiKey })
     return NextResponse.json(result)
   } catch {
     return NextResponse.json({ ok: false, error: 'internal error' }, { status: 500 })

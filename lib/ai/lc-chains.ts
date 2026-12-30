@@ -151,7 +151,7 @@ export interface DirectPromptRunOptions<T> {
 export async function invokePromptWithSchema<T>(opts: DirectPromptRunOptions<T>): Promise<T> {
   const { actionKey, prompt, schema, timeoutMs = DEFAULT_TIMEOUT_MS, mode, signal, callbacks = [] } = opts
   const { model, provider } = await getModel(timeoutMs, mode, actionKey)
-  if (provider === 'claude_cli') {
+  if (provider === 'claude_cli' || provider === 'gemini_cli') {
     return (await runWithCliRetry(model, prompt, schema, callbacks, signal)) as T
   }
   try {
