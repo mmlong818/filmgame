@@ -98,6 +98,12 @@ export const VariableSchema = z.object({
 
 // ─── Choice ─────────────────────────────────────────────────────────
 
+export const ChoiceTimerSchema = z.object({
+  seconds: z.number(),
+  defaultChoiceId: z.string().optional(),
+  timeoutLabel: z.string().optional(),
+})
+
 export const ChoiceSchema = z.object({
   id: z.string(),
   nodeId: z.string(),
@@ -108,6 +114,8 @@ export const ChoiceSchema = z.object({
   variableEffects: z.string(),
   consequence: z.string().optional(),
   choiceWeight: z.enum(['light', 'heavy', 'critical']).optional(),
+  lockedHint: z.string().optional(),
+  once: z.boolean().optional(),
   cond: CondNodeSchema.nullable().optional(),
   effects: z.array(EffectItemSchema).optional(),
 })
@@ -198,6 +206,7 @@ export const StoryNodeSchema = z.object({
   beats: z.array(StoryBeatSchema).optional(),
   castIds: z.array(z.string()).optional(),
   continuity: NodeContinuitySchema.optional(),
+  choiceTimer: ChoiceTimerSchema.optional(),
   choices: z.array(ChoiceSchema).default([]),
   durationSeconds: z.number(),
   notes: z.string(),

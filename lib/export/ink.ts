@@ -108,8 +108,9 @@ function choiceBlock(choice: Choice, project: Project, nameOf: (ref: VarRef) => 
   const target = nodeIds.has(choice.targetNodeId) ? knot(choice.targetNodeId) : 'END'
   const cond = printCond(choiceCond(choice, variables), nameOf, { quoteStrings: true, dropRaw: true })
   const effects = effectLines(choiceEffects(choice, variables), nameOf)
-  if (cond) return [`{ ${cond}:`, `  + [${choice.text}]`, ...effects.map(l => `    ${l}`), `    -> ${target}`, `}`]
-  return [`+ [${choice.text}]`, ...effects.map(l => `  ${l}`), `  -> ${target}`]
+  const bullet = choice.once ? '*' : '+'
+  if (cond) return [`{ ${cond}:`, `  ${bullet} [${choice.text}]`, ...effects.map(l => `    ${l}`), `    -> ${target}`, `}`]
+  return [`${bullet} [${choice.text}]`, ...effects.map(l => `  ${l}`), `  -> ${target}`]
 }
 
 export function buildInkSource(project: Project): string {

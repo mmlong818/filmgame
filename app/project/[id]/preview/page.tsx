@@ -4,8 +4,9 @@ import { useState, useCallback, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { useParams, useSearchParams, useRouter, usePathname } from 'next/navigation'
 import { useProjectStore } from '@/lib/store/projectStore'
-import { evalCondOrTrue, applyEffects } from '@/lib/refs/eval'
-import { choiceCond, choiceEffects, refKey, speakerLabel, initVarState } from '@/lib/refs/access'
+import { applyEffects } from '@/lib/refs/eval'
+import { choiceEffects, refKey, speakerLabel, initVarState } from '@/lib/refs/access'
+import { evaluateChoiceAvailability, resolveEndingForNode } from '@/lib/refs/runtime'
 import type { StoryNode, Choice, DialogueLine } from '@/lib/types/project'
 import type { PreviewMode } from './types'
 import { PV_VARS } from './theme'
@@ -65,8 +66,10 @@ export default function PreviewPage() {
   const [currentNodeId, setCurrentNodeId] = useState<string | null>(null)
   const [history, setHistory] = useState<string[]>([])
   const [varState, setVarState] = useState<Record<string, string | number>>({})
-  // varHistory[i] = 进入/停留在 history[i] 时刻（离开该节点前）的 varState 快照，与 history 索引严格对齐
+  // varHistory[i] 与 usedChoiceHistory[i] 均与 history[i] 严格同栈对齐，支持任意回退/面包屑跳转精确还原单次选项状态
   const [varHistory, setVarHistory] = useState<Record<string, string | number>[]>([])
+  const [usedChoiceIds, setUsedChoiceIds] = useState<string[]>([])
+  const [usedChoiceHistory, setUsedChoiceHistory] = useState<string[][]>([])
   const [unlockedEndings, setUnlockedEndings] = useState<string[]>([])
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark')
 
@@ -79,9 +82,7 @@ export default function PreviewPage() {
   }, [projectId])
 
   const nodes = useMemo(() => project?.nodes ?? [], [project?.nodes])
-  // 每次渲染重建整张 Map（含每次按键/计时器引起的渲染）在大剧本上是无谓开销
   const nodeMap = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes])
-  // 变量状态按变量 id 建槽（期 2）：同名变量各自独立，改名不影响运行时；未绑定引用退回 #名 槽位
   const variables = useMemo(() => project?.variables ?? [], [project?.variables])
   const keyOf = useCallback((ref: { varId?: string; name: string }) => refKey(ref, variables), [variables])
   const speakerName = useCallback((line: DialogueLine) => speakerLabel(line, project?.characters ?? []), [project?.characters])
@@ -92,24 +93,31 @@ export default function PreviewPage() {
 
   const navigateTo = useCallback((nodeId: string, choice?: Choice, fromExplore?: boolean) => {
     const current = currentNodeId ?? startNode?.id
-    // fromExplore（探索节点返回主线）不入 history，varHistory 必须同步不入栈，否则索引错位
     if (current && !fromExplore) {
       setHistory(prev => [...prev, current])
       setVarHistory(prev => [...prev, varState])
+      setUsedChoiceHistory(prev => [...prev, usedChoiceIds])
     }
-    if (choice) setVarState(s => applyEffects(s, choiceEffects(choice, variables), keyOf))
+    if (choice) {
+      setVarState(s => applyEffects(s, choiceEffects(choice, variables), keyOf))
+      setUsedChoiceIds(prev => (prev.includes(choice.id) ? prev : [...prev, choice.id]))
+    }
     setCurrentNodeId(nodeId)
-  }, [currentNodeId, startNode?.id, varState, variables, keyOf])
+  }, [currentNodeId, startNode?.id, varState, usedChoiceIds, variables, keyOf])
 
   const enterExplore = useCallback((exploreNodeId: string, choice?: Choice) => {
     const current = currentNodeId ?? startNode?.id
     if (current) {
       setHistory(prev => [...prev, current])
       setVarHistory(prev => [...prev, varState])
+      setUsedChoiceHistory(prev => [...prev, usedChoiceIds])
     }
-    if (choice) setVarState(s => applyEffects(s, choiceEffects(choice, variables), keyOf))
+    if (choice) {
+      setVarState(s => applyEffects(s, choiceEffects(choice, variables), keyOf))
+      setUsedChoiceIds(prev => (prev.includes(choice.id) ? prev : [...prev, choice.id]))
+    }
     setCurrentNodeId(exploreNodeId)
-  }, [currentNodeId, startNode?.id, varState, variables, keyOf])
+  }, [currentNodeId, startNode?.id, varState, usedChoiceIds, variables, keyOf])
 
   const goBack = useCallback(() => {
     setHistory(prev => {
@@ -124,10 +132,14 @@ export default function PreviewPage() {
       setVarState(last)
       return prev.slice(0, -1)
     })
+    setUsedChoiceHistory(prev => {
+      if (prev.length === 0) return prev
+      const last = prev[prev.length - 1]
+      setUsedChoiceIds(last)
+      return prev.slice(0, -1)
+    })
   }, [])
 
-  // 按历史下标跳转，不按 nodeId 查找：循环分支下同一节点会在历史里出现多次，
-  // indexOf 只能定位到第一次出现，点靠后那次会误丢弃中间步骤与对应的变量快照
   const jumpTo = useCallback((idx: number) => {
     const nodeId = history[idx]
     if (nodeId === undefined) return
@@ -135,12 +147,16 @@ export default function PreviewPage() {
     setHistory(prev => prev.slice(0, idx))
     setVarState(varHistory[idx])
     setVarHistory(prev => prev.slice(0, idx))
-  }, [history, varHistory])
+    setUsedChoiceIds(usedChoiceHistory[idx] ?? [])
+    setUsedChoiceHistory(prev => prev.slice(0, idx))
+  }, [history, varHistory, usedChoiceHistory])
 
   const reset = useCallback(() => {
     setCurrentNodeId(null)
     setHistory([])
     setVarHistory([])
+    setUsedChoiceIds([])
+    setUsedChoiceHistory([])
     setVarState(project ? initVarState(project) : {})
   }, [project])
 
@@ -151,15 +167,29 @@ export default function PreviewPage() {
     setThemeState(loadTheme(project.id))
   }, [project?.id])
 
+  const resolvedEnding = useMemo(() => {
+    if (!project || !currentNode || currentNode.type !== 'ending') {
+      return { ending: null, conditionMet: true }
+    }
+    return resolveEndingForNode({
+      endings: project.endings,
+      nodeId: currentNode.id,
+      variables,
+      varState,
+      usedChoiceIds,
+      keyOf,
+    })
+  }, [project, currentNode, variables, varState, usedChoiceIds, keyOf])
+
   useEffect(() => {
-    if (!project || !currentNodeId) return
-    const node = project.nodes.find(n => n.id === currentNodeId)
-    if (node?.type !== 'ending') return
-    if (unlockedEndings.includes(node.id)) return
-    const next = [...unlockedEndings, node.id]
+    if (!project || !currentNode || currentNode.type !== 'ending') return
+    if (!resolvedEnding.conditionMet) return
+    const unlockId = resolvedEnding.ending?.id ?? currentNode.id
+    if (unlockedEndings.includes(unlockId)) return
+    const next = [...unlockedEndings, unlockId]
     setUnlockedEndings(next)
     persistUnlockedEndings(project.id, next)
-  }, [currentNodeId, project?.id])
+  }, [currentNode, project, resolvedEnding, unlockedEndings])
 
   if (!project) return null
 
@@ -182,16 +212,20 @@ export default function PreviewPage() {
 
   if (!currentNode) return null
 
-  const visitedCount = new Set([...(history), activeId]).size
+  const visitedCount = new Set([...history, activeId]).size
   const isEnding = currentNode.type === 'ending'
   const isExploreNode = currentNode.type === 'explore'
-  const ending = isEnding ? project.endings.find(e => e.nodeId === currentNode.id) : null
-  const allChoices = currentNode.choices.filter(c =>
-    c.targetNodeId && nodeMap.has(c.targetNodeId) && evalCondOrTrue(choiceCond(c, variables), varState, keyOf)
-  )
-  const exploreChoices = allChoices.filter(c => nodeMap.get(c.targetNodeId)?.type === 'explore')
-  const mainChoices = allChoices.filter(c => nodeMap.get(c.targetNodeId)?.type !== 'explore')
-  const isDeadEnd = !isEnding && !isExploreNode && mainChoices.length === 0 && exploreChoices.length === 0
+  const { mainChoices, exploreChoices } = evaluateChoiceAvailability({
+    node: currentNode,
+    nodeMap,
+    variables,
+    varState,
+    usedChoiceIds,
+    keyOf,
+  })
+  const unlockedMainCount = mainChoices.filter(c => !c.locked).length
+  const unlockedExploreCount = exploreChoices.filter(c => !c.locked).length
+  const isDeadEnd = !isEnding && !isExploreNode && unlockedMainCount === 0 && unlockedExploreCount === 0
   const emotionFunction = currentNode.emotionFunction ?? {}
   const backHref = `/project/${projectId}/${project.currentPhase === 'workshop' || project.currentPhase === 'validate' ? 'workshop' : 'structure'}`
   const showDebugPanel = !isEnding && (mode === 'author' || project.variables.length > 0)
@@ -215,7 +249,9 @@ export default function PreviewPage() {
       {isEnding ? (
         <EndingScreen
           node={currentNode}
-          ending={ending}
+          ending={resolvedEnding.ending}
+          mode={mode}
+          conditionMet={resolvedEnding.conditionMet}
           totalEndings={project.endings.length}
           unlockedCount={unlockedEndings.length}
           stepsToReach={history.length + 1}
@@ -263,6 +299,9 @@ export default function PreviewPage() {
 
       {!isEnding && !isExploreNode && (mainChoices.length > 0 || exploreChoices.length > 0) && (
         <ChoicePanel
+          nodeId={currentNode.id}
+          mode={mode}
+          choiceTimer={currentNode.choiceTimer}
           mainChoices={mainChoices}
           exploreChoices={exploreChoices}
           history={history}

@@ -1,11 +1,14 @@
 'use client'
 import type { Ending, StoryNode, DialogueLine } from '@/lib/types/project'
+import type { PreviewMode } from './types'
 import { ENDING_ACCENTS } from './theme'
 import { stripWorkflowTags } from '@/lib/ui/endingLabel'
 
 interface Props {
   node: StoryNode
   ending: Ending | null | undefined
+  mode?: PreviewMode
+  conditionMet?: boolean
   totalEndings: number
   unlockedCount: number
   stepsToReach: number
@@ -17,7 +20,21 @@ interface Props {
   speakerName: (line: DialogueLine) => string
 }
 
-export function EndingScreen({ node, ending, totalEndings, unlockedCount, stepsToReach, totalNodes, visitedCount, canGoBack, onReset, onGoBack, speakerName }: Props) {
+export function EndingScreen({
+  node,
+  ending,
+  mode = 'author',
+  conditionMet = true,
+  totalEndings,
+  unlockedCount,
+  stepsToReach,
+  totalNodes,
+  visitedCount,
+  canGoBack,
+  onReset,
+  onGoBack,
+  speakerName,
+}: Props) {
   const accent = ENDING_ACCENTS[ending?.type ?? 'neutral']
 
   return (
@@ -36,6 +53,11 @@ export function EndingScreen({ node, ending, totalEndings, unlockedCount, stepsT
         <h2 className="text-2xl font-light mb-6 leading-relaxed text-[var(--pv-text)]">
           {stripWorkflowTags(ending?.title ?? node.title) || ending?.title || node.title}
         </h2>
+        {mode === 'author' && !conditionMet && ending && (
+          <div className="mb-6 px-3 py-2 rounded-lg border border-[var(--pv-danger)]/40 bg-[var(--pv-danger-soft)] text-xs text-[var(--pv-danger)] leading-relaxed">
+            ⚠ 作者诊断：已抵达该结局节点，但当前变量/选择轨迹尚未满足结局「{ending.title}」的触发条件（{ending.conditions || '变量阈值未达成'}）
+          </div>
+        )}
         {ending?.description && (
           <p className="text-sm leading-loose mb-6 opacity-80 text-[var(--pv-text-soft)]">{stripWorkflowTags(ending.description) || ending.description}</p>
         )}

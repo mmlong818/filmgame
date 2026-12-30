@@ -194,6 +194,15 @@ export interface NodeContinuity {
   characterShifts?: Record<string, string>
 }
 
+export interface ChoiceTimer {
+  /** 限时抉择倒计时秒数（> 0 时启用） */
+  seconds: number
+  /** 超时自动触发的默认选项 id（缺省或不可用时退回首个可用主线选项） */
+  defaultChoiceId?: string
+  /** 压迫条提示文案（如“迟疑不决将默认沉默”） */
+  timeoutLabel?: string
+}
+
 export interface Choice {
   id: string
   nodeId: string
@@ -204,6 +213,10 @@ export interface Choice {
   variableEffects: string
   consequence?: string
   choiceWeight?: 'light' | 'heavy' | 'critical'
+  /** 条件未满足时若非空，则置灰锁定显示该解锁提示而非直接隐藏选项 */
+  lockedHint?: string
+  /** 单次消耗选项（搜证/追问选过一次后本轮不再重复出现；Ink 导出为 * [text]） */
+  once?: boolean
   /** 引用层：conditions / variableEffects 的结构化真源（AST + varId）；原文串是人机/AI 通道 */
   cond?: CondNode | null
   effects?: EffectItem[]
@@ -232,6 +245,8 @@ export interface StoryNode {
   castIds?: string[]
   /** 动态场记账本：前后场衔接锚点、揭晓事实与角色状态位移 */
   continuity?: NodeContinuity
+  /** 限时抉择配置（秒数 + 超时默认选项） */
+  choiceTimer?: ChoiceTimer
   choices: Choice[]
   durationSeconds: number
   notes: string

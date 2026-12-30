@@ -55,6 +55,7 @@ function WorkshopPageInner() {
   const {
     project,
     updateNode,
+    addChoice,
     updateChoice,
     updateCharacter,
     setStyleAnchorNode,
@@ -62,6 +63,7 @@ function WorkshopPageInner() {
     addNode,
     deleteNode,
     deleteChoice,
+    forkNodeAtBeat,
   } = useProjectStore()
   const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('node'))
   const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({})
@@ -579,6 +581,16 @@ function WorkshopPageInner() {
                       'info',
                     )
                   }}
+                  onForkAtBeat={rawIdx => {
+                    const res = forkNodeAtBeat(selected.id, rawIdx)
+                    if (res) {
+                      toast(
+                        '已从此拍拆出「（续）」与「（新分支）」两条路线',
+                        'success',
+                        { action: { label: '撤销', onClick: () => undo() } },
+                      )
+                    }
+                  }}
                   onToastUndo={msg => toast(msg, 'info', { action: { label: '撤销', onClick: () => undo() } })}
                 />
 
@@ -586,6 +598,7 @@ function WorkshopPageInner() {
                   project={project}
                   selected={selected}
                   onUpdateNode={updateNode}
+                  onAddChoice={addChoice}
                   onUpdateChoice={updateChoice}
                   onDeleteChoice={deleteChoice}
                   onLinkExploreNode={linkExploreNode}
