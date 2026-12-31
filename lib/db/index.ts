@@ -4,7 +4,7 @@
 // 2. 当未配置 DATABASE_URL（开箱即用零 Docker 模式）或配置为 pglite:// / memory:// 时，
 //    自动启动本地嵌入式 @electric-sql/pglite（默认落盘于 data/pglite/）并幂等完成建表迁移；
 // 3. 采用惰性单例初始化：Next.js 多 worker 构建收集路由元数据时不会在模块导入阶段争抢本地文件锁或建立连接。
-import { mkdirSync } from 'node:fs'
+import { accessSync, constants as fsConstants, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { Pool } from 'pg'
 import { PGlite } from '@electric-sql/pglite'
@@ -63,6 +63,34 @@ export function resolveDbConfig():
   return { driver: 'pglite', dataDir: path.join(process.cwd(), 'data', 'pglite') }
 }
 
+/**
+ * Cloud Run (K_SERVICE) 或只读挂载容器环境：
+ * 将镜像内预置的 data/pglite 种子库一次性复制到可写 /tmp/filmgame-pglite，并清理跨进程残留的 postmaster.pid。
+ */
+function prepareWritablePgliteDir(sourceDir: string): string {
+  const onCloudRun = Boolean(process.env.K_SERVICE)
+  let writable = !onCloudRun
+  if (writable) {
+    try {
+      mkdirSync(sourceDir, { recursive: true })
+      accessSync(sourceDir, fsConstants.W_OK)
+    } catch {
+      writable = false
+    }
+  }
+  if (writable) return sourceDir
+
+  const tmpDir = path.join('/tmp', 'filmgame-pglite')
+  if (!existsSync(path.join(tmpDir, 'PG_VERSION')) && existsSync(sourceDir)) {
+    mkdirSync(tmpDir, { recursive: true })
+    cpSync(sourceDir, tmpDir, { recursive: true })
+  } else {
+    mkdirSync(tmpDir, { recursive: true })
+  }
+  rmSync(path.join(tmpDir, 'postmaster.pid'), { force: true })
+  return tmpDir
+}
+
 function initRuntime(): DbRuntime {
   const cfg = resolveDbConfig()
   if (cfg.driver === 'postgres') {
@@ -81,10 +109,8 @@ function initRuntime(): DbRuntime {
     }
   }
 
-  if (cfg.dataDir) {
-    mkdirSync(cfg.dataDir, { recursive: true })
-  }
-  const client = cfg.dataDir ? new PGlite(cfg.dataDir) : new PGlite()
+  const effectiveDir = cfg.dataDir ? prepareWritablePgliteDir(cfg.dataDir) : undefined
+  const client = effectiveDir ? new PGlite(effectiveDir) : new PGlite()
   // PGlite 内部对所有 exec/query 持有串行互斥队列：立即入队建表语句可保证所有后续 Drizzle 查询在其完成后执行
   const bootReady = client.exec(PGLITE_BOOTSTRAP_SQL).then(() => undefined)
   const instance = drizzlePglite(client, { schema }) as unknown as AppDb

@@ -71,3 +71,8 @@ data/pglite/
 
 # drizzle 迁移：提交 .sql，排除临时产物
 drizzle/**/*.tmp
+
+# local cloud deploy bindings
+.firebaserc
+package-lock.json
+
