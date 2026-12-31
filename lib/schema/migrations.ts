@@ -4,9 +4,33 @@
 // - migrateProject：normalizeLegacy → 顺序应用 MIGRATIONS → 返回迁移后的文档（未做 zod 校验，
 //   调用方应在迁移后自行 ProjectSchema.parse/safeParse）。
 
-import { bindProjectRefs } from '../refs/bind.ts'
+import { bindProjectRefs, bindBeatRefs, newBindReport } from '../refs/bind.ts'
+import { deriveBeatsFromNode } from '../refs/beats.ts'
+import type { StoryNode, Character, Variable } from '../types/project.ts'
 
-export const CURRENT_SCHEMA_VERSION = 2
+export const CURRENT_SCHEMA_VERSION = 3
+
+function migrateV2ToV3Node(node: StoryNode, variables: Variable[], characters: Character[]): StoryNode {
+  const report = newBindReport()
+  const hasContent = Boolean((node.sceneDesc ?? '').trim()) || (node.dialogue?.length ?? 0) > 0
+  const rawBeats = Array.isArray(node.beats) && node.beats.length > 0
+    ? node.beats
+    : (hasContent ? deriveBeatsFromNode(node) : undefined)
+  const beats = rawBeats ? rawBeats.map(b => bindBeatRefs(b, variables, characters, report)) : undefined
+
+  // 从已绑定的对白说话人推断初始出场阵容 castIds（若节点尚未显式指定）
+  let castIds = node.castIds
+  if (!castIds) {
+    const inferred = [...new Set((node.dialogue ?? []).map(l => l.speakerId).filter((id): id is string => Boolean(id)))]
+    if (inferred.length > 0) castIds = inferred
+  }
+
+  return {
+    ...node,
+    ...(beats ? { beats } : {}),
+    ...(castIds ? { castIds } : {}),
+  }
+}
 
 const EMPTY_PHASE_PROGRESS = {
   world: 'locked',
@@ -52,13 +76,17 @@ export function normalizeLegacy(doc: any): any {
  * 按 schemaVersion 顺序注册的文档迁移函数。key 是“迁移前”的 schemaVersion，
  * 函数返回“迁移后”的文档（含更新后的 schemaVersion）；注册新版本时同步提升 CURRENT_SCHEMA_VERSION。
  *
- * 1 → 2（docs/plans/2026-09-16-id-refs.md 期 1）：变量/角色引用层。用文档自带的 variables/characters
- * 把 conditions / variableEffects / speaker / variablesRead|Write / variableConditions 解析成 AST 与 id，
- * 纯附加——任何原文串一个字节不动；同名歧义不猜、找不到留未绑定。纯函数、幂等，
- * 惰性跑在既有 migrateProject 调用点上，不做批量写回（saveProject 会给每个节点行 version+1）。
+ * 1 → 2：变量/角色引用层（AST + id）。
+ * 2 → 3：视听节拍流（StoryBeat[]）与在场角色（castIds）纯附加升级，原文 sceneDesc / dialogue / choices 逐字节不动。
  */
 export const MIGRATIONS: Record<number, (doc: any) => any> = {
   1: (doc) => ({ ...bindProjectRefs(doc).project, schemaVersion: 2 }),
+  2: (doc) => {
+    const variables = (doc.variables ?? []) as Variable[]
+    const characters = (doc.characters ?? []) as Character[]
+    const nodes = ((doc.nodes ?? []) as StoryNode[]).map(n => migrateV2ToV3Node(n, variables, characters))
+    return { ...doc, nodes, schemaVersion: 3 }
+  },
 }
 
 /**

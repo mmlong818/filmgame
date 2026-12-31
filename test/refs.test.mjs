@@ -117,7 +117,7 @@ test('V3 迁移与对账合并的版本顺序：v1 文档经迁移后再进 merg
   current.nodes[0].choices[0].variableEffects = 'trust+2' // 本地窗口内编辑
   const { project: merged, changed } = mergeWindowEdits(db, base, current)
   assert.equal(changed, true)
-  assert.equal(merged.schemaVersion, 2)
+  assert.equal(merged.schemaVersion, 3)
   for (const n of merged.nodes) for (const c of n.choices) {
     assert.ok('cond' in c && 'effects' in c, '合并结果每个选项都带引用层字段')
   }
@@ -125,10 +125,10 @@ test('V3 迁移与对账合并的版本顺序：v1 文档经迁移后再进 merg
   assert.equal(merged.nodes[0].choices[0].cond.ref.varId, 'v1')
 })
 
-test('V3/V5 迁移 1→2：真实 fixture 不抛错、原文串逐字节不变、schema 可解析、幂等、全部引用为未绑定态', { skip: !existsSync(fixturePath) && 'fixture 不在本机' }, () => {
+test('V3/V5 迁移 1→3：真实 fixture 不抛错、原文串逐字节不变、schema 可解析、幂等、全部引用为未绑定态', { skip: !existsSync(fixturePath) && 'fixture 不在本机' }, () => {
   const doc = JSON.parse(readFileSync(fixturePath, 'utf8'))
   const v2 = migrateProject(doc)
-  assert.equal(v2.schemaVersion, 2)
+  assert.equal(v2.schemaVersion, 3)
   assert.deepEqual(migrateProject(v2), v2, '幂等')
   const parsed = ProjectSchema.parse(v2)
   assert.equal(parsed.nodes.length, doc.nodes.length)

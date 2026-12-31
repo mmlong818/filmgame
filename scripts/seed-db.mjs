@@ -36,15 +36,16 @@ function loadDatabaseUrlFromEnvFile() {
   return undefined
 }
 
-process.env.DATABASE_URL =
-  process.env.DATABASE_URL ??
-  loadDatabaseUrlFromEnvFile() ??
-  'postgres://filmgame:filmgame@localhost:5432/filmgame'
+const configuredDbUrl = process.env.DATABASE_URL ?? loadDatabaseUrlFromEnvFile()
+if (configuredDbUrl) {
+  process.env.DATABASE_URL = configuredDbUrl
+}
 
-// lib/db/index.ts 在模块加载时读取 process.env.DATABASE_URL 建立连接池，
-// 必须在动态 import 仓储层之前把 env 设置好。
+// lib/db/index.ts 未配置 DATABASE_URL 时自动启用本地 PGlite（data/pglite），配置了 postgres:// 时直连外部 Postgres。
 const { getProject, saveProject } = await import('../lib/db/projects.ts')
 const { pool } = await import('../lib/db/index.ts')
+const { migrateProject } = await import('../lib/schema/migrations.ts')
+const { ProjectSchema } = await import('../lib/schema/project.ts')
 // 示例项目内容与项目列表页「打开示例项目」共用同一份定义（lib/seed/demoProject.ts）
 const { SEED_PROJECT_ID, buildSeedProject } = await import('../lib/seed/demoProject.ts')
 
@@ -54,20 +55,31 @@ async function main() {
   const existing = await getProject(SEED_PROJECT_ID)
   if (existing) {
     console.log(`[seed] 项目 ${SEED_PROJECT_ID} 已存在，跳过（幂等）。`)
-    return 0
+  } else {
+    let project
+    try {
+      project = buildSeedProject()
+    } catch (err) {
+      console.error('[seed] 示例项目未通过 ProjectSchema 校验：', err instanceof Error ? err.message : err)
+      return 1
+    }
+    const saved = await saveProject(project)
+    console.log(`[seed] 已插入示例项目 ${saved.id}（${saved.title}），节点数 ${saved.nodes.length}。`)
   }
 
-  // buildSeedProject 内部已过 ProjectSchema.parse，不合法会直接抛错
-  let project
-  try {
-    project = buildSeedProject()
-  } catch (err) {
-    console.error('[seed] 示例项目未通过 ProjectSchema 校验：', err instanceof Error ? err.message : err)
-    return 1
+  const directorFile = path.join(rootDir, 'public', 'director-run', 'final-project.json')
+  if (existsSync(directorFile)) {
+    const rawDirector = JSON.parse(readFileSync(directorFile, 'utf8'))
+    const existingDirector = await getProject(rawDirector.id)
+    if (existingDirector) {
+      console.log(`[seed] 长篇样片 ${rawDirector.id} 已存在，跳过（幂等）。`)
+    } else {
+      const migrated = ProjectSchema.parse(migrateProject(rawDirector))
+      const savedDirector = await saveProject(migrated)
+      console.log(`[seed] 已插入长篇样片 ${savedDirector.id}（${savedDirector.title}），节点数 ${savedDirector.nodes.length}。`)
+    }
   }
 
-  const saved = await saveProject(project)
-  console.log(`[seed] 已插入示例项目 ${saved.id}（${saved.title}），节点数 ${saved.nodes.length}。`)
   return 0
 }
 

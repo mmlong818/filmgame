@@ -501,15 +501,24 @@ export default function StructurePage() {
                 />
               </div>
 
-              <div className="flex justify-between items-center mt-8">
+              <div className="flex justify-between items-center mt-8 gap-3">
                 <div className="text-sm text-pencil">共 {project.chapters.length} 章 · {project.acts.length} 幕 · {project.nodes.length} 节点</div>
-                <Button
-                  variant="primary"
-                  onClick={() => { advancePhase(); router.push(`/project/${project!.id}/workshop`) }}
-                  disabled={project.nodes.length === 0}
-                >
-                  下一步：场景填充 →
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    onClick={() => { advancePhase(); router.push(`/project/${project!.id}/workshop?pilot=1`) }}
+                    disabled={project.nodes.length === 0}
+                  >
+                    🎬 先写序章样片定调 →
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => { advancePhase(); router.push(`/project/${project!.id}/workshop`) }}
+                    disabled={project.nodes.length === 0}
+                  >
+                    下一步：场景填充 →
+                  </Button>
+                </div>
               </div>
             </>
           )}

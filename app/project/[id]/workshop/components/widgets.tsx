@@ -201,22 +201,49 @@ export function AiErrorNote({
   )
 }
 
+export interface BulkProgressInfo {
+  done: number
+  total: number
+  phase: 'generate' | 'refine' | 'writers_room'
+  currentTitle?: string
+  waveLabel?: string
+  stageLabel?: string
+}
+
 export function BulkProgressOverlay({
   progress,
   onCancel,
 }: {
-  progress: { done: number; total: number; phase: 'generate' | 'refine' }
+  progress: BulkProgressInfo
   onCancel: () => void
 }) {
   const pct = progress.total > 0 ? (progress.done / progress.total) * 100 : 0
+  const heading =
+    progress.phase === 'writers_room'
+      ? '后台静默编剧室 · 拓扑序统稿中'
+      : progress.phase === 'generate'
+      ? '第一轮：生成内容'
+      : '第二轮：精修对白'
   return (
     <div className="absolute inset-0 z-50 bg-kraft/70 backdrop-blur-sm flex flex-col items-center justify-center gap-6">
-      <div className="paper-sheet px-8 py-6 text-center">
-        <div className="text-sm font-medium text-ink mb-1">
-          {progress.phase === 'generate' ? '第一轮：生成内容' : '第二轮：精修对白'}
+      <div className="paper-sheet px-8 py-6 text-center max-w-md">
+        <div className="text-sm font-medium text-ink mb-1">{heading}</div>
+        <div className="text-xs text-pencil mb-2">
+          已完成 {progress.done} / {progress.total} 场
+          {progress.waveLabel ? ` · ${progress.waveLabel}` : ''}
         </div>
-        <div className="text-xs text-pencil mb-4">{progress.done} / {progress.total} 个节点</div>
-        <div className="w-64 h-[5px] bg-leaf/20">
+        {progress.currentTitle && (
+          <div className="text-xs text-ink-soft font-medium mb-1 truncate">
+            当前场次：「{progress.currentTitle}」
+          </div>
+        )}
+        {progress.stageLabel && (
+          <div className="text-[11px] text-inkblue mb-4 flex items-center justify-center gap-1.5">
+            <PulseDot />
+            <span>{progress.stageLabel}</span>
+          </div>
+        )}
+        <div className="w-72 mx-auto h-[5px] bg-leaf/20">
           <div className="h-full bg-leaf transition-all duration-300" style={{ width: `${pct}%` }} />
         </div>
       </div>

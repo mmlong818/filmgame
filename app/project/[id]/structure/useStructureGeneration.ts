@@ -161,6 +161,22 @@ export function useStructureGeneration({ project, setStage, toast }: Params) {
       toast('结构草稿为空，已取消应用——请重新生成', 'error')
       return null
     }
+    const roster = project?.characters ?? []
+    const resolveCastIds = (names?: string[], title = '', notes = ''): string[] | undefined => {
+      if (roster.length === 0) return undefined
+      const ids = new Set<string>()
+      for (const raw of names ?? []) {
+        const hit = roster.find(c => c.name === raw || c.name.includes(raw) || raw.includes(c.name))
+        if (hit) ids.add(hit.id)
+      }
+      const text = `${title} ${notes}`
+      for (const ch of roster) {
+        const short = ch.name.split(/[·\s（(]/)[0]?.trim() ?? ''
+        if (text.includes(ch.name) || (short.length >= 2 && text.includes(short))) ids.add(ch.id)
+      }
+      return ids.size > 0 ? [...ids] : undefined
+    }
+
     const chapters: Chapter[] = []
     const acts: Act[] = []
     const nodes: StoryNode[] = []
@@ -173,12 +189,21 @@ export function useStructureGeneration({ project, setStage, toast }: Params) {
         ;(act.nodes ?? []).forEach((node, ni) => {
           const nodeId = nanoid(8)
           actNodeIds.push(nodeId)
+          const castIds = resolveCastIds(node.castNames, node.title, node.notes)
+          const hasContinuity = Boolean(node.entrySituation || node.exitHook)
           nodes.push({
             id: nodeId, actId, title: node.title, type: draftNodeType(node.type), order: ni,
             position: { x: ni * 200, y: ai * 120 },
             emotionFunction: { emotionIn: '', emotionOut: '', playerEmotion: '', tension: node.type === 'explore' ? 2 : 5 },
             systemFunction: { variablesRead: [], variablesWrite: [], requirements: '' },
             sceneDesc: '', dialogue: [], choices: [], durationSeconds: 120, notes: node.notes || '',
+            ...(castIds ? { castIds } : {}),
+            ...(hasContinuity ? {
+              continuity: {
+                ...(node.entrySituation ? { entrySituation: node.entrySituation } : {}),
+                ...(node.exitHook ? { exitHook: node.exitHook } : {}),
+              },
+            } : {}),
           })
         })
         acts.push({ id: actId, chapterId, title: act.title, order: ai, nodeIds: actNodeIds })

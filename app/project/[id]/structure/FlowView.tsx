@@ -2,11 +2,28 @@
 import { useMemo, useCallback, useState, useRef } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, MarkerType } from '@xyflow/react'
-import type { Node, Edge, NodeProps, NodeMouseHandler, OnNodeDrag } from '@xyflow/react'
+import type {
+  Node,
+  Edge,
+  NodeProps,
+  NodeMouseHandler,
+  EdgeMouseHandler,
+  OnNodeDrag,
+  OnConnect,
+  ReactFlowInstance,
+} from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { Project, StoryNode, NodeType } from '@/lib/types/project'
 import { useProjectStore } from '@/lib/store/projectStore'
+import { undo } from '@/lib/store/history'
+import { useToast } from '@/app/components/toast'
 import { nodeTypeStyle } from '@/lib/ui/nodeTypes'
+import {
+  FlowContextMenu,
+  EdgeChoiceEditorModal,
+  type CanvasContextMenuState,
+  type EditingEdgeState,
+} from './FlowCanvasOverlays'
 
 // ── Node renderer ───────────────────────────────────────────────────────────
 
@@ -18,10 +35,11 @@ function StoryNodeView({ data }: NodeProps) {
   }
   const s = nodeTypeStyle(d.nodeType)
   const opacity = d.dimmed ? 'opacity-20' : 'opacity-100'
+  const isEnding = d.nodeType === 'ending'
 
   return (
     <div
-      className={`bg-paper border ${s.border} transition-[opacity,box-shadow] duration-150 ${opacity} cursor-grab active:cursor-grabbing`}
+      className={`group bg-paper border ${s.border} transition-[opacity,box-shadow] duration-150 ${opacity} cursor-grab active:cursor-grabbing`}
       style={{
         minWidth: NODE_W,
         maxWidth: NODE_W,
@@ -30,17 +48,21 @@ function StoryNodeView({ data }: NodeProps) {
         boxShadow: d.highlighted ? `0 0 0 1.5px ${s.hex}, var(--shadow-card-lift)` : 'var(--shadow-card)',
       }}
     >
-      {/* 多方位连接点：连线按两端几何关系自动选边（右出左进为默认；跨泳道底出顶进；
-          回绕边左出右进），避免固定左进右出产生的绕线。非默认位手柄不可见。 */}
-      <Handle id="tl" type="target" position={Position.Left}
-        style={{ background: s.hex, width: 8, height: 8, border: '2px solid var(--color-paper)', left: -5 }} />
+      {/* 多方位连接点：左侧可见入口圆点 + 右侧可见拖拽出口圆点，支持直接在画布上拉线建选项 */}
+      <Handle
+        id="tl"
+        type="target"
+        position={Position.Left}
+        title="拖入连线至此节点"
+        style={{ background: s.hex, width: 10, height: 10, border: '2px solid var(--color-paper)', left: -6 }}
+      />
       <Handle id="tt" type="target" position={Position.Top}
-        style={{ opacity: 0, width: 6, height: 6, top: -3, pointerEvents: 'none' }} />
+        style={{ opacity: 0, width: 8, height: 8, top: -4 }} />
       <Handle id="tr" type="target" position={Position.Right}
-        style={{ opacity: 0, width: 6, height: 6, right: -3, pointerEvents: 'none' }} />
+        style={{ opacity: 0, width: 8, height: 8, right: -4 }} />
 
       {/* Header */}
-      <div className={`flex items-center gap-1.5 px-3 pt-2.5 pb-1`}>
+      <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-1">
         <span className={`text-[10px] font-bold tracking-widest uppercase ${s.text}`}>{s.label}</span>
         {d.deadEnd && (
           <span className="ml-auto text-[9px] text-vermilion font-bold bg-vermilion/10 border border-vermilion/40 px-1">断头</span>
@@ -72,12 +94,21 @@ function StoryNodeView({ data }: NodeProps) {
         </button>
       </div>
 
-      <Handle id="sr" type="source" position={Position.Right}
-        style={{ background: s.hex, width: 8, height: 8, border: '2px solid var(--color-paper)', right: -5 }} />
-      <Handle id="sb" type="source" position={Position.Bottom}
-        style={{ opacity: 0, width: 6, height: 6, bottom: -3, pointerEvents: 'none' }} />
-      <Handle id="sl" type="source" position={Position.Left}
-        style={{ opacity: 0, width: 6, height: 6, left: -3, pointerEvents: 'none' }} />
+      {!isEnding && (
+        <>
+          <Handle
+            id="sr"
+            type="source"
+            position={Position.Right}
+            title="按住拖拽拉出新分支连线"
+            style={{ background: s.hex, width: 10, height: 10, border: '2px solid var(--color-paper)', right: -6 }}
+          />
+          <Handle id="sb" type="source" position={Position.Bottom}
+            style={{ opacity: 0, width: 8, height: 8, bottom: -4 }} />
+          <Handle id="sl" type="source" position={Position.Left}
+            style={{ opacity: 0, width: 8, height: 8, left: -4 }} />
+        </>
+      )}
     </div>
   )
 }
@@ -388,28 +419,71 @@ function buildFlowData(project: Project, focusNodeId: string | null, manualPos: 
       const tPos = getPos(nodeMap.get(targetId)!)
       const handles = pickHandles(sPos.x, sPos.y, tPos.x, tPos.y)
 
+      const hasLock = choiceGroup.some(c => (c.lockedHint ?? '').trim())
+      const hasCond = choiceGroup.some(c => (c.conditions ?? '').trim())
+      const hasOnce = choiceGroup.some(c => c.once)
+      const prefix = `${hasLock ? '🔒 ' : hasCond ? '◇ ' : ''}${hasOnce ? '◎ ' : ''}`
+      const rawLabel = choiceGroup.length > 1 ? `${baseLabel} 等 ${choiceGroup.length} 个选择` : baseLabel
+
       edges.push({
         id: `e-${choice.id}`,
         source: node.id,
         target: targetId,
         sourceHandle: handles.sourceHandle,
         targetHandle: handles.targetHandle,
-        label: choiceGroup.length > 1 ? `${baseLabel} 等 ${choiceGroup.length} 个选择` : baseLabel,
+        label: `${prefix}${rawLabel}`,
         markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 16, height: 16 },
         style: {
           stroke,
           strokeWidth: onPath ? 2.5 : toEnding ? 2 : 1.5,
           opacity: edgeDimmed ? 0.12 : 1,
+          cursor: 'pointer',
         },
         labelStyle: {
           fontSize: 10,
           fill: edgeDimmed ? 'var(--color-line)' : toEnding ? endingHex : onPath ? 'var(--color-vermilion)' : 'var(--color-pencil)',
           fontWeight: onPath ? 600 : 400,
+          cursor: 'pointer',
         },
-        labelBgStyle: { fill: 'var(--color-paper)', fillOpacity: 0.9 },
+        labelBgStyle: { fill: 'var(--color-paper)', fillOpacity: 0.92 },
         labelBgPadding: [3, 5],
         // 不用 animated：高亮路径可能覆盖上百条边，虚线动画会让整图持续逐帧重绘，
         // 点击一次后平移/缩放永久掉帧。加粗+朱红静态样式已足够区分。
+      })
+    }
+
+    // 探索节点自动返回主线虚线边
+    if (
+      node.type === 'explore' &&
+      node.exploreReturnNodeId &&
+      nodeMap.has(node.exploreReturnNodeId) &&
+      !grouped.has(node.exploreReturnNodeId)
+    ) {
+      const retId = node.exploreReturnNodeId
+      const onPath = focusNodeId ? (highlightedIds.has(node.id) && highlightedIds.has(retId)) : false
+      const edgeDimmed = !!focusNodeId && !onPath
+      const stroke = edgeDimmed ? 'var(--color-line)' : 'var(--color-inkblue)'
+      const sPos = getPos(node)
+      const tPos = getPos(nodeMap.get(retId)!)
+      const handles = pickHandles(sPos.x, sPos.y, tPos.x, tPos.y)
+      edges.push({
+        id: `e-ret-${node.id}`,
+        source: node.id,
+        target: retId,
+        sourceHandle: handles.sourceHandle,
+        targetHandle: handles.targetHandle,
+        label: '↩ 返回主线',
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
+        style: {
+          stroke,
+          strokeWidth: 1.5,
+          strokeDasharray: '4 3',
+          opacity: edgeDimmed ? 0.12 : 0.85,
+          cursor: 'pointer',
+        },
+        labelStyle: { fontSize: 10, fill: stroke, cursor: 'pointer' },
+        labelBgStyle: { fill: 'var(--color-paper)', fillOpacity: 0.9 },
+        labelBgPadding: [2, 4],
       })
     }
   }
@@ -422,12 +496,27 @@ function buildFlowData(project: Project, focusNodeId: string | null, manualPos: 
 export default function FlowView({ project, toolbar }: { project: Project; toolbar?: React.ReactNode }) {
   const router = useRouter()
   const params = useParams()
+  const { toast } = useToast()
   const onEditNode = (nodeId: string) => router.push(`/project/${params.id}/workshop?node=${nodeId}`)
-  const updateNode = useProjectStore(s => s.updateNode)
+  const {
+    updateNode,
+    deleteNode,
+    updateChoice,
+    deleteChoice,
+    addCanvasNode,
+    connectCanvasNodes,
+  } = useProjectStore()
+
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const rfRef = useRef<ReactFlowInstance | null>(null)
+
   // 路径高亮改为「点击选中」而非悬停：平移画布时光标扫过节点会形成 enter/leave 风暴，
   // 每次都重建全部节点/边对象（大图上一次拖动触发几十次重建），表现为画布锁死无法移动。
   // 悬停反馈只保留纯 CSS（零 React 状态）。
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null)
+  const [editingEdge, setEditingEdge] = useState<EditingEdgeState | null>(null)
+
   // Manual positions: user-dragged overrides that take precedence over auto-layout.
   // Seeded from any previously persisted positionManual nodes so a reload keeps the layout.
   const [manualPos, setManualPos] = useState<Map<string, { x: number; y: number }>>(
@@ -447,16 +536,77 @@ export default function FlowView({ project, toolbar }: { project: Project; toolb
   )
 
   const handleNodeClick: NodeMouseHandler = useCallback((_evt, node) => {
+    setContextMenu(null)
     setFocusNodeId(prev => (prev === node.id ? null : node.id))
   }, [])
 
-  const handlePaneClick = useCallback(() => setFocusNodeId(null), [])
+  const handlePaneClick = useCallback(() => {
+    setContextMenu(null)
+    setFocusNodeId(null)
+  }, [])
+
+  const handleConnect: OnConnect = useCallback(
+    connection => {
+      if (!connection.source || !connection.target || connection.source === connection.target) return
+      const res = connectCanvasNodes(connection.source, connection.target)
+      if (!res) return
+      if (res.choiceId) {
+        setEditingEdge({
+          sourceId: connection.source,
+          targetId: connection.target,
+          focusChoiceId: res.choiceId,
+        })
+      } else {
+        toast('已连接探索返回主线节点', 'success', { action: { label: '撤销', onClick: () => undo() } })
+      }
+    },
+    [connectCanvasNodes, toast],
+  )
+
+  const handleEdgeOpen: EdgeMouseHandler = useCallback((evt, edge) => {
+    evt.stopPropagation()
+    setContextMenu(null)
+    setEditingEdge({ sourceId: edge.source, targetId: edge.target })
+  }, [])
+
+  const getRelativeMenuCoords = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect) return { x: clientX, y: clientY }
+    return {
+      x: Math.min(Math.max(8, clientX - rect.left), Math.max(8, rect.width - 240)),
+      y: Math.min(Math.max(8, clientY - rect.top), Math.max(8, rect.height - 230)),
+    }
+  }
+
+  const handlePaneContextMenu = useCallback((event: MouseEvent | React.MouseEvent) => {
+    event.preventDefault()
+    if (project.acts.length === 0) return
+    const { x, y } = getRelativeMenuCoords(event.clientX, event.clientY)
+    const flowPos = rfRef.current
+      ? rfRef.current.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      : { x: 120, y: 120 }
+    setContextMenu({ kind: 'pane', x, y, flowPos })
+  }, [project.acts.length])
+
+  const handleNodeContextMenu: NodeMouseHandler = useCallback((event, node) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const { x, y } = getRelativeMenuCoords(event.clientX, event.clientY)
+    setContextMenu({
+      kind: 'node',
+      x,
+      y,
+      nodeId: node.id,
+      nodePos: { x: node.position.x, y: node.position.y },
+    })
+  }, [])
 
   // 拖拽起点：React Flow 对「单击」也会走 dragStart→dragStop（位移为 0）。
   // 不做位移判断的话，点一下节点看高亮路径就把它标成「手动定位」并把当前坐标烘焙进数据——
   // 该节点从此不再参与自动布局（实测 58 个节点里 50 个因点击被钉死，布局算法改了也不生效）。
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const handleNodeDragStart: OnNodeDrag = useCallback((_evt, node) => {
+    setContextMenu(null)
     dragStartRef.current = { x: node.position.x, y: node.position.y }
   }, [])
 
@@ -486,18 +636,24 @@ export default function FlowView({ project, toolbar }: { project: Project; toolb
   const normalStyle = nodeTypeStyle('normal')
 
   return (
-    <div className="h-full w-full relative" style={{ background: 'var(--color-kraft)' }}>
+    <div ref={containerRef} className="h-full w-full relative" style={{ background: 'var(--color-kraft)' }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        onInit={inst => { rfRef.current = inst }}
         fitView
         fitViewOptions={{ padding: 0.12, maxZoom: 0.8 }}
         nodesDraggable={true}
-        nodesConnectable={false}
+        nodesConnectable={true}
         elementsSelectable={true}
+        onConnect={handleConnect}
         onNodeClick={handleNodeClick}
         onPaneClick={handlePaneClick}
+        onEdgeClick={handleEdgeOpen}
+        onEdgeDoubleClick={handleEdgeOpen}
+        onPaneContextMenu={handlePaneContextMenu}
+        onNodeContextMenu={handleNodeContextMenu}
         onNodeDragStart={handleNodeDragStart}
         onNodeDragStop={handleNodeDragStop}
         proOptions={{ hideAttribution: true }}
@@ -519,10 +675,8 @@ export default function FlowView({ project, toolbar }: { project: Project; toolb
         />
       </ReactFlow>
 
-      {/* Stats bar */}
-      {/* 顶部浮层：视图切换 + 统计。做成画布内浮层而不是画布上方的独立行——
-          流程图是看图模式，那条 50px 的空带纯属浪费纵向像素 */}
-      <div className="absolute top-3 left-3 flex items-center gap-2 pointer-events-none">
+      {/* 顶部浮层：视图切换 + 统计 + 画布直编提示 */}
+      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2 pointer-events-none">
         {toolbar && <div className="pointer-events-auto">{toolbar}</div>}
         <div className="bg-paper/95 border border-line px-3 py-2 flex items-center gap-3 text-xs" style={{ boxShadow: 'var(--shadow-card)' }}>
           <span className="text-pencil">{project.nodes.length} 节点</span>
@@ -537,14 +691,18 @@ export default function FlowView({ project, toolbar }: { project: Project; toolb
             </>
           )}
         </div>
-        {focusNodeId && (
+        {focusNodeId ? (
           <div className="bg-paper/95 border border-vermilion/50 px-3 py-2 text-xs text-vermilion" style={{ boxShadow: 'var(--shadow-card)' }}>
             已高亮该节点可达路径 · 点空白处取消 · 用卡上「编辑」进工坊
+          </div>
+        ) : (
+          <div className="bg-paper/90 border border-line-soft px-3 py-2 text-[11px] text-pencil hidden xl:block">
+            拖拽右侧圆点连线 · 点击连线改选项/条件 · 右键画布或节点快建场景/即死 BE
           </div>
         )}
       </div>
 
-      {/* Legend：放右上角——左下会压住折行后最后一行的节点，右下是缩略图、左下是缩放控件 */}
+      {/* Legend：放右上角 */}
       <div className="absolute top-3 right-3 bg-paper/95 border border-line px-3 py-2.5 pointer-events-none" style={{ boxShadow: 'var(--shadow-card)' }}>
         <div className="flex flex-col gap-1.5">
           {[
@@ -563,6 +721,61 @@ export default function FlowView({ project, toolbar }: { project: Project; toolb
           </div>
         </div>
       </div>
+
+      {contextMenu && (
+        <FlowContextMenu
+          project={project}
+          menu={contextMenu}
+          onClose={() => setContextMenu(null)}
+          onEditInWorkshop={onEditNode}
+          onAddCanvasNode={opts => {
+            const res = addCanvasNode(opts)
+            if (res) {
+              setManualPos(prev => new Map(prev).set(res.newNodeId, opts.position))
+              toast(
+                opts.isBadEnding ? '已新建即死结局（BE）并自动登记结局表' : '已在画布新建节点',
+                'success',
+                { action: { label: '撤销', onClick: () => undo() } },
+              )
+              if (res.newChoiceId && opts.fromNodeId) {
+                setEditingEdge({
+                  sourceId: opts.fromNodeId,
+                  targetId: res.newNodeId,
+                  focusChoiceId: res.newChoiceId,
+                })
+              }
+            }
+          }}
+          onChangeNodeType={(nodeId, nextType) => updateNode(nodeId, { type: nextType })}
+          onDeleteNode={(nodeId, title) => {
+            deleteNode(nodeId)
+            if (focusNodeId === nodeId) setFocusNodeId(null)
+            toast(`已删除节点「${title || '无标题'}」`, 'info', {
+              action: { label: '撤销', onClick: () => undo() },
+            })
+          }}
+        />
+      )}
+
+      {editingEdge && (
+        <EdgeChoiceEditorModal
+          project={project}
+          edgeState={editingEdge}
+          onClose={() => setEditingEdge(null)}
+          onUpdateNode={updateNode}
+          onUpdateChoice={updateChoice}
+          onDeleteChoice={choiceId => {
+            deleteChoice(choiceId)
+            toast('已删除连线选项', 'info', { action: { label: '撤销', onClick: () => undo() } })
+          }}
+          onAddParallelChoice={(sourceId, targetId) => {
+            const res = connectCanvasNodes(sourceId, targetId)
+            if (res?.choiceId) {
+              setEditingEdge({ sourceId, targetId, focusChoiceId: res.choiceId })
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

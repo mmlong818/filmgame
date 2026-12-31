@@ -14,20 +14,32 @@ import {
  * - verifyPassword：与 APP_PASSWORD 常量时间比对（scrypt 派生定长摘要，避免变长比较的时序泄漏）。
  */
 
+import os from 'node:os'
+
 const ENCRYPTION_ALGO = 'aes-256-gcm'
 const IV_LENGTH = 12 // GCM 推荐 96-bit IV
 
+function deriveLocalFallbackKey(purpose: string): Buffer {
+  return scryptSync(`filmgame-local:${os.hostname()}:${process.cwd()}`, `filmgame-salt:${purpose}`, 32)
+}
+
 function getEncryptionKey(): Buffer {
-  const hex = process.env.ENCRYPTION_KEY
-  if (!hex) throw new Error('ENCRYPTION_KEY 未设置')
+  const hex = (process.env.ENCRYPTION_KEY ?? '').trim()
+  if (!hex) {
+    if (process.env.DEPLOY_MODE === 'deploy') throw new Error('ENCRYPTION_KEY 未设置')
+    return deriveLocalFallbackKey('encryption')
+  }
   const key = Buffer.from(hex, 'hex')
   if (key.length !== 32) throw new Error('ENCRYPTION_KEY 必须是 32 字节（64 位 hex）')
   return key
 }
 
 function getAuthSecret(): Buffer {
-  const hex = process.env.AUTH_SECRET
-  if (!hex) throw new Error('AUTH_SECRET 未设置')
+  const hex = (process.env.AUTH_SECRET ?? '').trim()
+  if (!hex) {
+    if (process.env.DEPLOY_MODE === 'deploy') throw new Error('AUTH_SECRET 未设置')
+    return deriveLocalFallbackKey('auth')
+  }
   return Buffer.from(hex, 'hex')
 }
 

@@ -1,23 +1,25 @@
 import { create } from 'zustand'
 import { nanoid } from 'nanoid'
-import type { Project, StoryNode, Choice, Variable, WorldAnchor, ScalePlan, ValidationReport, Chapter, Act, Character, Ending, EndingDesign, AiMode } from '@/lib/types/project'
+import type { Project, StoryNode, Choice, Variable, WorldAnchor, ScalePlan, ValidationReport, Chapter, Act, Character, CharacterRelation, LoreEntry, Ending, EndingDesign, AiMode } from '@/lib/types/project'
 import type { Phase } from '@/lib/types/phase'
 import { loadLocalSnapshot, writeLocalSnapshot, saveProject, saveProjectMeta, saveNode, setHydrated, clearConflictLock, resetConfirmedVersion } from '@/lib/persistence'
-import type { SaveStateDetail } from '@/lib/persistence'
-import { bindHistory, pushUndo, clearHistory, isRestoring, invalidateRedo, recordAfterState } from '@/lib/store/history'
+import { pushUndo, clearHistory } from '@/lib/store/history'
+import { attachProjectStoreSync } from '@/lib/store/projectStoreSync'
 import { adoptUnboundVariableRefs, adoptUnboundSpeakers } from '@/lib/refs/adopt'
+import { reconcileBeatsAndDialogue } from '@/lib/refs/beats'
 import { mergeWindowEdits } from '@/lib/store/merge'
-import { removeNodes, swapOrder } from '@/lib/store/structureOps'
+import { removeNodes, swapOrder, forkNodeAtBeatPure, addQuickCanvasNodePure, connectCanvasNodesPure, type QuickCanvasNodeOpts } from '@/lib/store/structureOps'
 import { normalizeVarName, normalizeCharName, uniqueName, reconcileByName } from '@/lib/refs/names'
 import { bindNodeRefs, bindChoiceRefs, bindEndingRefs, newBindReport } from '@/lib/refs/bind'
 
 /** AI 批量覆盖的入参：id 可缺省，由 store 按名字对账分配（沿用同名旧 id / 新增才发新 id） */
 type Incoming<T extends { id: string }> = Omit<T, 'id'> & { id?: string }
 
-// 引用层（docs/plans/2026-09-16-id-refs.md 期 1b）：所有会改动 conditions / variableEffects / speaker /
-// variablesRead|Write / 结局条件 的写入最终都汇到下面几个 action，绑定就放在这里——UI 层不必各自记得双写。
+// 引用层（docs/plans/2026-09-16-id-refs.md 期 1b & v3 beats）：所有会改动 conditions / variableEffects / speaker /
+// beats / variablesRead|Write / 结局条件 的写入最终都汇到下面几个 action，绑定就放在这里——UI 层不必各自记得双写。
 const bindNode = (p: Project, node: StoryNode) => bindNodeRefs(node, p.variables, p.characters, newBindReport())
-const touchesNodeRefs = (patch: Partial<StoryNode>) => 'dialogue' in patch || 'choices' in patch || 'systemFunction' in patch
+const touchesNodeRefs = (patch: Partial<StoryNode>) => 'dialogue' in patch || 'beats' in patch || 'choices' in patch || 'systemFunction' in patch
+const emptyAnchor = (): WorldAnchor => ({ storyCore: '', theme: '', genre: '', worldRules: '', durationMinutes: 60, endingCount: 3 })
 
 const PHASE_ORDER: Phase[] = ['world', 'scale', 'structure', 'workshop', 'validate']
 
@@ -49,7 +51,7 @@ export function createEmptyProject(title: string, mode: AiMode = 'thinking'): Pr
     lastValidation: null,
     directorReview: null,
     downstreamStale: false,
-    schemaVersion: 1,
+    schemaVersion: 3,
     aiMode: mode,
   }
 }
@@ -58,34 +60,24 @@ type HydrateResult = 'ok' | 'not-found' | 'error'
 
 interface ProjectStore {
   project: Project | null
-  /** 最近一次从服务端确认的整档 version（乐观锁基线）；null 表示未知（未 hydrate 过或离线兜底）。 */
   loadedVersion: number | null
-  /** 整档保存收到 409 时置位；UI 提示「已在别处修改，点击加载最新」。 */
   saveConflict: { currentVersion: number } | null
-  /** 收到其他标签页的保存广播且版本更新时置位；UI 提示刷新。 */
   stale: boolean
-  /** GET 对账（DB 权威数据覆盖 localStorage 乐观 paint）是否已完成；false 期间所有保存请求被 persistence 层丢弃。 */
   hydrated: boolean
-  /** 最后一次与服务端对齐的快照：冷启动时是乐观 paint 的 localStorage 副本，对账成功后是
-      服务端确认副本的深拷贝。作为字段级合并（mergeWindowEdits）的基线常驻——二次对账
-      （409 后点「加载最新」、stale 提示刷新）时用它识别本地未落库编辑，避免 DB 副本
-      无条件覆盖。曾在水合完成后清空，导致二次对账拿 localStorage（已含本地编辑）当基线，
-      合并短路、本地编辑无声丢失。 */
   paintBase: Project | null
-  /** GET 对账失败、正以本地快照离线工作：网络保存被门禁挡下（version 基线未知不发绕过乐观锁的写入），等待重连后重新对账并合并本地编辑。 */
   offline: boolean
 
-  /** 同步：仅从 localStorage 快照乐观 paint（不发网络请求）。供极早期渲染兜底使用。 */
   loadProject: (id: string) => boolean
-  /** 异步：先本地快照乐观 paint，再 GET 对账，DB 胜出，记录 loadedVersion。 */
   hydrateProject: (id: string) => Promise<HydrateResult>
   setProject: (p: Project, version?: number) => void
-  /** 撤销/重做恢复：整档替换当前项目并走整档保存（乐观锁基线沿用服务端确认值）。 */
   restoreSnapshot: (p: Project) => void
   clearConflict: () => void
   clearStale: () => void
 
   setWorldAnchor: (anchor: WorldAnchor) => void
+  setRelations: (relations: CharacterRelation[]) => void
+  setLoreEntries: (loreEntries: LoreEntry[]) => void
+  setStyleAnchorNode: (nodeId: string | null) => void
   setScalePlanOptions: (plans: ScalePlan[]) => void
   selectScalePlan: (planId: string) => void
   advancePhase: () => void
@@ -101,21 +93,20 @@ interface ProjectStore {
 
   addChapter: (title: string) => void
   updateChapter: (chapterId: string, patch: Partial<Chapter>) => void
-  /** 级联删除其下全部幕与节点（清理牵连的 choices / endings） */
   deleteChapter: (chapterId: string) => void
   addAct: (chapterId: string, title: string) => void
   updateAct: (actId: string, patch: Partial<Act>) => void
-  /** 级联删除其下全部节点 */
   deleteAct: (actId: string) => void
-  /** 与相邻同级项交换顺序；已在首/末则不动 */
   moveChapter: (chapterId: string, dir: -1 | 1) => void
   moveAct: (actId: string, dir: -1 | 1) => void
-  /** 在所属幕的 nodeIds 内与相邻项交换；nodeIds 是节点顺序的唯一真源，node.order 随之重写 */
   moveNode: (nodeId: string, dir: -1 | 1) => void
   bulkSetStructure: (chapters: Chapter[], acts: Act[], nodes: StoryNode[]) => void
   addNode: (actId: string) => StoryNode
   updateNode: (nodeId: string, patch: Partial<StoryNode>) => void
   deleteNode: (nodeId: string) => void
+  forkNodeAtBeat: (nodeId: string, splitRawBeatIndex: number) => { continuationNodeId: string; branchNodeId: string } | null
+  addCanvasNode: (opts: QuickCanvasNodeOpts) => { newNodeId: string; newChoiceId: string | null } | null
+  connectCanvasNodes: (sourceId: string, targetId: string) => { choiceId: string | null } | null
 
   addChoice: (nodeId: string) => void
   updateChoice: (choiceId: string, patch: Partial<Choice>) => void
@@ -231,16 +222,48 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   setWorldAnchor: (anchor) => set((s) => {
     if (!s.project) return s
-    const changed = JSON.stringify(s.project.worldAnchor) !== JSON.stringify(anchor)
-    // 只有下游已经生成过规模方案或结构节点时，世界锚点变更才需要标记"基于旧版本"；
-    // 首次填写/AI生成世界锚点阶段（尚无下游产物）不应误报过期
+    const prev = s.project.worldAnchor
+    const nextAnchor: WorldAnchor = {
+      ...(prev?.relations ? { relations: prev.relations } : {}),
+      ...(prev?.loreEntries ? { loreEntries: prev.loreEntries } : {}),
+      ...(prev?.styleAnchorNodeId ? { styleAnchorNodeId: prev.styleAnchorNodeId } : {}),
+      ...anchor,
+    }
+    const coreChanged = prev?.storyCore !== nextAnchor.storyCore || prev?.theme !== nextAnchor.theme || prev?.genre !== nextAnchor.genre || prev?.worldRules !== nextAnchor.worldRules
+    // 只有核心故事设定变化且下游已生成过方案或节点时才标记过期（编辑关系表/线索库/文风标尺不使结构过期）
     const hasDownstream = s.project.scalePlanOptions.length > 0 || s.project.nodes.length > 0
     const p: Project = {
       ...s.project,
-      worldAnchor: anchor,
+      worldAnchor: nextAnchor,
       updatedAt: new Date().toISOString(),
-      ...(changed && hasDownstream ? { downstreamStale: true } : {}),
+      ...(coreChanged && hasDownstream ? { downstreamStale: true } : {}),
     }
+    saveProjectMeta(p, s.loadedVersion ?? undefined)
+    return { project: p }
+  }),
+
+  setRelations: (relations) => set((s) => {
+    if (!s.project) return s
+    const worldAnchor: WorldAnchor = { ...(s.project.worldAnchor ?? emptyAnchor()), relations }
+    const p = { ...s.project, worldAnchor, updatedAt: new Date().toISOString() }
+    saveProjectMeta(p, s.loadedVersion ?? undefined)
+    return { project: p }
+  }),
+
+  setLoreEntries: (loreEntries) => set((s) => {
+    if (!s.project) return s
+    const worldAnchor: WorldAnchor = { ...(s.project.worldAnchor ?? emptyAnchor()), loreEntries }
+    const p = { ...s.project, worldAnchor, updatedAt: new Date().toISOString() }
+    saveProjectMeta(p, s.loadedVersion ?? undefined)
+    return { project: p }
+  }),
+
+  setStyleAnchorNode: (nodeId) => set((s) => {
+    if (!s.project) return s
+    const base = { ...(s.project.worldAnchor ?? emptyAnchor()) }
+    if (nodeId) base.styleAnchorNodeId = nodeId
+    else delete base.styleAnchorNodeId
+    const p = { ...s.project, worldAnchor: base, updatedAt: new Date().toISOString() }
     saveProjectMeta(p, s.loadedVersion ?? undefined)
     return { project: p }
   }),
@@ -515,12 +538,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (!s.project) return s
     const prev = s.project.nodes.find(n => n.id === nodeId)
     if (!prev) return s
-    // ending / explore 没有出边（explore 靠 exploreReturnNodeId 回主线）。改成这两类时
-    // 一并清掉 choices：否则校验引擎沿残留 choices 算可达、预览却不渲染选项，报告全绿玩家却卡死。
     const dropChoices = (patch.type === 'ending' || patch.type === 'explore') && prev.choices.length > 0
     if (dropChoices) pushUndo('修改节点类型', s.project)
-    const merged = { ...prev, ...patch, ...(dropChoices ? { choices: [] } : {}) }
-    const updatedNode = touchesNodeRefs(patch) ? bindNode(s.project, merged) : merged
+    const syncedPatch = reconcileBeatsAndDialogue(prev, patch)
+    const merged = { ...prev, ...syncedPatch, ...(dropChoices ? { choices: [] } : {}) }
+    const updatedNode = touchesNodeRefs(syncedPatch) ? bindNode(s.project, merged) : merged
     const nodes = s.project.nodes.map(n => n.id === nodeId ? updatedNode : n)
     const p = { ...s.project, nodes, updatedAt: new Date().toISOString() }
     writeLocalSnapshot(p)
@@ -528,7 +550,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     return { project: p }
   }),
 
-  // 删除节点会牵连其它节点的悬空 choices、acts.nodeIds、endings —— 多行联动，走整档保存。
   deleteNode: (nodeId) => set((s) => {
     if (!s.project) return s
     pushUndo('删除节点', s.project)
@@ -537,7 +558,51 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     return { project: p }
   }),
 
-  // choices 内嵌在所属节点的 JSONB data 里 —— 增删改 choice 只需 saveNode 所属节点。
+  forkNodeAtBeat: (nodeId, splitRawBeatIndex) => {
+    const cur = get().project
+    if (!cur) return null
+    const forked = forkNodeAtBeatPure(cur, nodeId, splitRawBeatIndex)
+    if (!forked) return null
+    set((s) => {
+      if (!s.project) return s
+      pushUndo('从节拍处分叉', s.project)
+      const p: Project = { ...s.project, nodes: forked.nodes, acts: forked.acts, updatedAt: new Date().toISOString() }
+      saveProject(p, s.loadedVersion ?? undefined)
+      return { project: p }
+    })
+    return { continuationNodeId: forked.continuationNodeId, branchNodeId: forked.branchNodeId }
+  },
+
+  addCanvasNode: (opts) => {
+    const cur = get().project
+    if (!cur) return null
+    const added = addQuickCanvasNodePure(cur, opts)
+    if (!added) return null
+    set((s) => {
+      if (!s.project) return s
+      pushUndo('画布新建节点', s.project)
+      const p: Project = { ...s.project, nodes: added.nodes, acts: added.acts, endings: added.endings, updatedAt: new Date().toISOString() }
+      saveProject(p, s.loadedVersion ?? undefined)
+      return { project: p }
+    })
+    return { newNodeId: added.newNodeId, newChoiceId: added.newChoiceId }
+  },
+
+  connectCanvasNodes: (sourceId, targetId) => {
+    const cur = get().project
+    if (!cur) return null
+    const connected = connectCanvasNodesPure(cur, sourceId, targetId)
+    if (!connected) return null
+    set((s) => {
+      if (!s.project) return s
+      pushUndo('画布连线', s.project)
+      const p: Project = { ...s.project, nodes: connected.nodes, updatedAt: new Date().toISOString() }
+      saveProject(p, s.loadedVersion ?? undefined)
+      return { project: p }
+    })
+    return { choiceId: connected.choiceId }
+  },
+
   addChoice: (nodeId) => set((s) => {
     if (!s.project) return s
     const node = s.project.nodes.find(n => n.id === nodeId)
@@ -691,63 +756,4 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   }),
 }))
 
-// 撤销/重做恢复通道（history.ts 不反向依赖本模块）
-bindHistory({
-  getProject: () => useProjectStore.getState().project,
-  restore: (p) => useProjectStore.getState().restoreSnapshot(p),
-})
-
-// 撤销之后的任何新编辑都使重做快照过期——继续重做会用旧快照整档覆盖新编辑。
-// 大量非破坏性 action（updateNode/updateChoice/setWorldAnchor…）不经过 pushUndo，
-// 无法靠逐个 action 清 redo 栈（必有遗漏），改在 store 唯一出口统一拦截：
-// 同一项目内的 project 引用变化、且不是 undo/redo 恢复本身引起的，一律清空 redo 栈。
-// （跨项目切换由 clearHistory 处理；hydrate 对账更新同样清空——对账合并了远端数据，
-// 旧的重做快照同样过期。）
-useProjectStore.subscribe((state, prev) => {
-  if (
-    state.project && prev.project &&
-    state.project !== prev.project &&
-    state.project.id === prev.project.id &&
-    !isRestoring()
-  ) {
-    invalidateRedo()
-    // pushUndo 在 action 的 set 回调内调用，因此紧随其后的第一次变更就是该 action 的结果——
-    // 记为「动作后」快照，供撤销时只回退动作触碰的条目、保留其后的编辑（见 history.revertTouched）
-    recordAfterState(state.project)
-  }
-})
-
-// ─── 多标签页协同（BroadcastChannel）+ 保存状态桥接 ───────────────────
-// 只处理整档保存（saveConflict/version/broadcast）：节点级保存没有暴露 per-node version
-// （GET /api/projects/:id 不回传各节点 version），多标签页下节点粒度冲突退化为最后写入胜出，
-// 结构性变更（走整档保存）仍受完整乐观锁与 stale 提示保护。
-if (typeof window !== 'undefined') {
-  const channel: BroadcastChannel | null = 'BroadcastChannel' in window ? new BroadcastChannel('filmgame:project') : null
-
-  window.addEventListener('filmgame:save-state', (e) => {
-    const detail = (e as CustomEvent<SaveStateDetail>).detail
-    if (!detail) return
-    const state = useProjectStore.getState()
-    if (!state.project || state.project.id !== detail.id) return
-
-    if (detail.state === 'saved') {
-      // 节点级保存现在同样推进 projects.version 并回传，一并更新基线与广播——
-      // 其它标签页据此显示 stale 提示（此前节点编辑对它们完全不可见，会被整档保存覆盖）
-      if (detail.version !== undefined) {
-        useProjectStore.setState({ loadedVersion: detail.version })
-        channel?.postMessage({ id: detail.id, version: detail.version })
-      }
-    } else if (detail.state === 'conflict' && detail.nodeId === undefined) {
-      useProjectStore.setState({ saveConflict: { currentVersion: detail.currentVersion ?? 0 } })
-    }
-  })
-
-  channel?.addEventListener('message', (e: MessageEvent) => {
-    const { id, version } = (e.data ?? {}) as { id?: string; version?: number }
-    if (!id) return
-    const state = useProjectStore.getState()
-    if (!state.project || state.project.id !== id) return
-    if (state.loadedVersion != null && version != null && version <= state.loadedVersion) return
-    useProjectStore.setState({ stale: true })
-  })
-}
+attachProjectStoreSync(useProjectStore)

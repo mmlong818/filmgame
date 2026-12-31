@@ -3,20 +3,19 @@ import { useState, useEffect, useRef, useCallback, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useToast } from '@/app/components/toast'
 import { useProjectStore } from '@/lib/store/projectStore'
-import { pushUndo, undo } from '@/lib/store/history'
+import { undo } from '@/lib/store/history'
 import { useAiAction } from '@/lib/hooks/useAiAction'
 import { aiJson } from '@/lib/ai/client'
 import { formatAiError } from '@/lib/ai/errors'
-import type { StoryNode, DialogueLine, EmotionFunction, Character } from '@/lib/types/project'
+import { streamWritersRoomScene, type WritersRoomProgress } from '@/lib/ai/writers-room/client'
+import type { WritersRoomTier } from '@/lib/continuity/assembler'
+import type { StoryNode, EmotionFunction, Character } from '@/lib/types/project'
 import { nanoid } from 'nanoid'
 import { Button } from '@/app/components/ui/button'
 import { ConfirmButton } from '@/app/components/ui/confirm'
 import { NodeTypeBadge, Tag } from '@/app/components/ui/tag'
 import {
-  inputClass,
   NODE_TYPE_HINT,
-  speakerColor,
-  Section,
   SceneDescHint,
   BulkProgressOverlay,
   BufferedInput,
@@ -26,11 +25,10 @@ import { NodeTreeSidebar } from './components/NodeTreeSidebar'
 import { BulkAiScopeBar, BulkFailureReport } from './components/BulkAiControls'
 import { useBulkAi } from './hooks/useBulkAi'
 import { NodeAssistRail } from './components/NodeAssistRail'
+import { BeatStreamEditor } from './components/BeatStreamEditor'
+import { NodeChoicesSection } from './components/NodeChoicesSection'
 import type { NodeDraft, SceneAnalysisResult, SceneTensionResult, ChoiceSuggestion, ChoiceConsequenceResult } from './components/types'
 import { setPendingDrafts, confirmLeaveWithDrafts } from '@/lib/ui/pendingDraftGuard'
-import { choiceEffects, refKey, refLabel, speakerLabel, speakerBound } from '@/lib/refs/access'
-import { printEffects } from '@/lib/refs/print'
-import { ConditionEditor } from './components/ConditionEditor'
 
 // 场景描述文本框 + 字数提示需共享同一份本地缓冲值（提示要随打字实时变化，而不是等回写 store 才更新）。
 function SceneDescField({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
@@ -54,13 +52,27 @@ function WorkshopPageInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { toast } = useToast()
-  const { project, updateNode, updateChoice, updateCharacter, advancePhase, addNode, addChoice, deleteNode, deleteChoice } = useProjectStore()
+  const {
+    project,
+    updateNode,
+    addChoice,
+    updateChoice,
+    updateCharacter,
+    setStyleAnchorNode,
+    advancePhase,
+    addNode,
+    deleteNode,
+    deleteChoice,
+    forkNodeAtBeat,
+  } = useProjectStore()
   const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('node'))
   const [nodeDrafts, setNodeDrafts] = useState<Record<string, NodeDraft>>({})
+  const [roomProgress, setRoomProgress] = useState<WritersRoomProgress | null>(null)
+  const isPilotEntry = searchParams.get('pilot') === '1'
   const {
     bulkLoading, bulkProgress, bulkScope, setBulkScope, bulkFailedIds, setBulkFailedIds,
     getScopedNodes, runBulkAi, retryFailedNodes, cancelBulk,
-  } = useBulkAi({ project, selectedId, updateNode, toast })
+  } = useBulkAi({ project, selectedId, initialPilot: isPilotEntry, updateNode, toast })
 
   // 8 个单节点 AI 动作各自独立的状态机：各自 loading / error / 取消 / 重试，互不禁用。
   const aiEmotion = useAiAction()
@@ -131,8 +143,16 @@ function WorkshopPageInner() {
   function resetPanels() {
     setChoiceSuggestions(null); setSceneAnalysis(null); setSceneTension(null); setChoiceConsequence(null)
     setVoiceOpenCharId(null)
+    setRoomProgress(null)
     cancelAllAi()
   }
+
+  useEffect(() => {
+    if (isPilotEntry && !selectedId && project?.nodes.length) {
+      const startNode = project.nodes.find(n => n.type === 'start') ?? project.nodes[0]
+      if (startNode) setSelectedId(startNode.id)
+    }
+  }, [isPilotEntry, selectedId, project?.nodes])
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
@@ -216,13 +236,33 @@ function WorkshopPageInner() {
 
   function callAiWriteDialogue(node: StoryNode) {
     const nodeId = node.id
+    setRoomProgress(null)
     aiDialogue.run('write_dialogue', async signal => {
-      const data = await aiJson<{ result?: { dialogue?: DialogueLine[]; sceneDesc?: string } }>('workshop', 'write_dialogue', aiContext(node), signal)
-      if (selectedIdRef.current !== nodeId) return
-      if (data.result?.dialogue) {
-        const dialogue = data.result.dialogue.map(d => ({ ...d, id: nanoid(6) }))
-        const sceneDesc = data.result.sceneDesc
-        setNodeDrafts(d => ({ ...d, [node.id]: { ...(d[node.id] || {}), dialogue, ...(sceneDesc ? { sceneDesc } : {}) } }))
+      try {
+        const liveProject = useProjectStore.getState().project ?? project!
+        const { tier, patch } = await streamWritersRoomScene({
+          project: liveProject,
+          nodeId,
+          forceTier: 'fast_track',
+          signal,
+          onProgress: p => { if (selectedIdRef.current === nodeId) setRoomProgress(p) },
+        })
+        if (selectedIdRef.current !== nodeId) return
+        setNodeDrafts(d => ({
+          ...d,
+          [nodeId]: {
+            ...(d[nodeId] || {}),
+            tier,
+            sceneDesc: patch.sceneDesc,
+            beats: patch.beats,
+            dialogue: patch.dialogue,
+            continuity: patch.continuity,
+            castIds: patch.castIds,
+          },
+        }))
+        toast('连续性快写草稿已生成，请审阅确认', 'info')
+      } finally {
+        if (selectedIdRef.current === nodeId) setRoomProgress(null)
       }
     })
   }
@@ -266,49 +306,74 @@ function WorkshopPageInner() {
     })
   }
 
-  function callAiDesignNode(node: StoryNode) {
+  function callAiDesignNode(node: StoryNode, forceTier?: WritersRoomTier) {
     const nodeId = node.id
-    aiDesignNode.run('design_node', async signal => {
-      const [eData, dData] = await Promise.all([
-        aiJson<{ result?: EmotionFunction }>('workshop', 'fill_emotion', aiContext(node), signal),
-        aiJson<{ result?: { dialogue?: DialogueLine[]; sceneDesc?: string } }>('workshop', 'write_dialogue', aiContext(node), signal),
-      ])
-      if (selectedIdRef.current !== nodeId) return
-      const draft: NodeDraft = {}
-      if (eData.result) draft.emotionFunction = eData.result
-      if (dData.result?.dialogue) {
-        draft.dialogue = dData.result.dialogue.map(d => ({ ...d, id: nanoid(6) }))
-        if (dData.result.sceneDesc) draft.sceneDesc = dData.result.sceneDesc
-      }
-      if (draft.emotionFunction || draft.dialogue) {
-        setNodeDrafts(d => ({ ...d, [node.id]: draft }))
-        toast('AI 设计草稿已生成，请确认', 'info')
+    const actionKey = forceTier === 'full_room' ? 'design_node_full' : 'design_node'
+    setRoomProgress(null)
+    aiDesignNode.run(actionKey, async signal => {
+      try {
+        const liveProject = useProjectStore.getState().project ?? project!
+        const { tier, patch } = await streamWritersRoomScene({
+          project: liveProject,
+          nodeId,
+          forceTier,
+          signal,
+          onProgress: p => { if (selectedIdRef.current === nodeId) setRoomProgress(p) },
+        })
+        if (selectedIdRef.current !== nodeId) return
+        setNodeDrafts(d => ({
+          ...d,
+          [nodeId]: {
+            tier,
+            sceneHeader: patch.sceneHeader,
+            sceneDesc: patch.sceneDesc,
+            emotionFunction: patch.emotionFunction,
+            beats: patch.beats,
+            dialogue: patch.dialogue,
+            continuity: patch.continuity,
+            castIds: patch.castIds,
+          },
+        }))
+        toast(tier === 'full_room' ? '编剧室四岗统稿草稿已生成，请审阅确认' : '连续性快写草稿已生成，请审阅确认', 'info')
+      } finally {
+        if (selectedIdRef.current === nodeId) setRoomProgress(null)
       }
     })
   }
 
-  // 单节点"AI 修改对白"：一句话指令走 revise_dialogue，结果复用 write_dialogue 的
-  // draft 预览/采纳流程（nodeDrafts），selectedIdRef 防串号写法与其余 callAi* 一致。
   function callAiReviseDialogue(node: StoryNode, instruction: string) {
     const nodeId = node.id
+    setRoomProgress(null)
     aiReviseDialogue.run('revise_dialogue', async signal => {
-      const data = await aiJson<{ result?: { dialogue?: DialogueLine[]; sceneDesc?: string } }>('workshop', 'revise_dialogue', {
-        node, critique: { issues: [], killer_line: '' }, instruction,
-        worldAnchor: project!.worldAnchor, characters: project!.characters, variables: project!.variables,
-      }, signal)
-      if (selectedIdRef.current !== nodeId) return
-      if (data.result?.dialogue) {
-        const dialogue = data.result.dialogue.map(d => ({ ...d, id: nanoid(6) }))
-        const sceneDesc = data.result.sceneDesc
-        setNodeDrafts(d => ({ ...d, [node.id]: { ...(d[node.id] || {}), dialogue, ...(sceneDesc ? { sceneDesc } : {}) } }))
-        toast('AI 修改后的对白草稿已生成，请确认', 'info')
+      try {
+        const liveProject = useProjectStore.getState().project ?? project!
+        const { tier, patch } = await streamWritersRoomScene({
+          project: liveProject,
+          nodeId,
+          instruction,
+          signal,
+          onProgress: p => { if (selectedIdRef.current === nodeId) setRoomProgress(p) },
+        })
+        if (selectedIdRef.current !== nodeId) return
+        setNodeDrafts(d => ({
+          ...d,
+          [nodeId]: {
+            ...(d[nodeId] || {}),
+            tier,
+            sceneDesc: patch.sceneDesc,
+            beats: patch.beats,
+            dialogue: patch.dialogue,
+            continuity: patch.continuity,
+            castIds: patch.castIds,
+          },
+        }))
+        toast('按指令重写的编剧室草稿已生成，请确认', 'info')
+      } finally {
+        if (selectedIdRef.current === nodeId) setRoomProgress(null)
       }
     })
   }
 
-  // 角色声纹（与 world 页角色卡相同的 character_voice 动作）。写回走 updateCharacter
-  // -> saveProjectMeta 保存路径，与 world 页一致。生成成功后自动弹出声纹卡。
-  // 不属于本页统一的 8 个单节点动作（按角色而非按节点触发），沿用独立的 loading/toast 处理。
   async function callAiCharacterVoice(character: Character) {
     setVoiceLoadingIds(prev => new Set(prev).add(character.id))
     try {
@@ -328,9 +393,13 @@ function WorkshopPageInner() {
     const draft = nodeDrafts[nodeId]
     if (!draft) return
     const patch: Partial<StoryNode> = {}
+    if (draft.sceneHeader) patch.sceneHeader = draft.sceneHeader
     if (draft.emotionFunction) patch.emotionFunction = draft.emotionFunction
     if (draft.sceneDesc !== undefined) patch.sceneDesc = draft.sceneDesc
+    if (draft.beats) patch.beats = draft.beats
     if (draft.dialogue) patch.dialogue = draft.dialogue
+    if (draft.continuity) patch.continuity = draft.continuity
+    if (draft.castIds && draft.castIds.length > 0) patch.castIds = draft.castIds
     updateNode(nodeId, patch)
     setNodeDrafts(d => { const n = { ...d }; delete n[nodeId]; return n })
   }
@@ -360,7 +429,7 @@ function WorkshopPageInner() {
           scope={bulkScope}
           onScopeChange={setBulkScope}
           scopeDisabled={!selectedId}
-          scopeFallback={bulkScope !== 'all' && !selectedId}
+          scopeFallback={(bulkScope === 'act' || bulkScope === 'chapter') && !selectedId}
           nodeCount={getScopedNodes(bulkScope).length}
           bulkLoading={bulkLoading}
           onStart={runBulkAi}
@@ -501,205 +570,40 @@ function WorkshopPageInner() {
                   onCommit={v => updateNode(selected.id, { sceneDesc: v })}
                 />
 
-                <Section title="对白">
-                  {/* 说话人候选：选中即写入角色名，store 按名字解析绑定 speakerId；自由输入照旧允许 */}
-                  <datalist id="workshop-speaker-names">
-                    {project.characters.map(c => <option key={c.id} value={c.name} />)}
-                  </datalist>
-                  <div className="space-y-1">
-                    {selected.dialogue.map((line, i) => (
-                      <div key={line.id} className="group relative py-3">
-                        <div className="flex items-center justify-center gap-2">
-                          <BufferedInput
-                            value={speakerLabel(line, project.characters)}
-                            list="workshop-speaker-names"
-                            onCommit={v => { const d = [...selected.dialogue]; d[i] = { ...line, speaker: v }; updateNode(selected.id, { dialogue: d }) }}
-                            className={`text-[13px] font-bold tracking-[0.2em] uppercase bg-transparent border-none outline-none text-center w-32 ${line.speaker ? speakerColor(speakerLabel(line, project.characters)) : 'text-pencil'}`}
-                            placeholder="角色名"
-                          />
-                          {line.speaker && project.characters.length > 0 && !speakerBound(line, project.characters) && (
-                            <span title="未绑定到角色表：角色改名时这行不会跟随。从下拉里选一个现有角色即可绑定" className="text-[10px] text-amberink cursor-help">未绑定</span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-center gap-0.5 text-[11px] text-pencil italic">
-                          <span>（</span>
-                          <BufferedInput
-                            value={line.emotion}
-                            onCommit={v => { const d = [...selected.dialogue]; d[i] = { ...line, emotion: v }; updateNode(selected.id, { dialogue: d }) }}
-                            className="bg-transparent border-none outline-none text-center w-20"
-                            placeholder="情绪"
-                          />
-                          <span>）</span>
-                        </div>
-                        <div className="px-6 mt-1">
-                          <BufferedInput
-                            value={line.text}
-                            onCommit={v => { const d = [...selected.dialogue]; d[i] = { ...line, text: v }; updateNode(selected.id, { dialogue: d }) }}
-                            className="text-[13px] text-ink w-full bg-transparent border-none outline-none text-center leading-relaxed"
-                            placeholder="台词..."
-                          />
-                        </div>
-                        <ConfirmButton
-                          size="sm"
-                          variant="ghost"
-                          confirmLabel="确认删除这句台词"
-                          className="absolute right-0 top-2 text-xs opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5"
-                          onConfirm={() => {
-                            pushUndo('删除台词', project)
-                            const d = selected.dialogue.filter((_, j) => j !== i)
-                            updateNode(selected.id, { dialogue: d })
-                            toast('已删除台词', 'info', { action: { label: '撤销', onClick: () => undo() } })
-                          }}
-                        >
-                          ✕
-                        </ConfirmButton>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => { const d = [...selected.dialogue, { id: nanoid(6), speaker: '', text: '', emotion: '' }]; updateNode(selected.id, { dialogue: d }) }}
-                      className="cursor-pointer w-full text-xs text-pencil hover:text-vermilion py-2.5 border border-dashed border-line hover:border-vermilion/40 transition-colors mt-1"
-                    >
-                      + 添加台词
-                    </button>
-                  </div>
-                </Section>
-
-                {(selected.choices.length > 0 || selected.type === 'branch') && (
-                  <Section title="节点选择">
-                    <div className="flex flex-wrap gap-3">
-                      {selected.choices.map((choice, i) => {
-                        const targetNode = project.nodes.find(n => n.id === choice.targetNodeId)
-                        const critical = choice.choiceWeight === 'critical'
-                        const letter = String.fromCharCode(65 + i)
-                        return (
-                          <div
-                            key={choice.id}
-                            className={`group relative flex-1 min-w-[200px] bg-paper border-t-[3px] px-3 pt-4 pb-3 ${critical ? 'border-t-vermilion' : 'border-t-pencil'}`}
-                            style={{ boxShadow: 'var(--shadow-card)' }}
-                          >
-                            <span
-                              aria-hidden
-                              className={`courier absolute -top-3 left-2.5 w-5 h-5 rounded-full flex items-center justify-center text-[12px] font-bold text-paper ${critical ? 'bg-vermilion' : 'bg-pencil'}`}
-                            >
-                              {letter}
-                            </span>
-                            <BufferedInput
-                              value={choice.text}
-                              onCommit={v => {
-                                const updated = selected.choices.map((c, j) => j === i ? { ...c, text: v } : c)
-                                updateNode(selected.id, { choices: updated })
-                              }}
-                              className="text-sm font-semibold text-ink bg-transparent border-none outline-none w-full"
-                              placeholder="选项文字..."
-                            />
-                            <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-pencil flex-wrap">
-                              {choice.choiceWeight && (
-                                <span className={`text-[10px] font-bold px-1.5 py-0.5 ${
-                                  critical ? 'bg-vermilion/10 text-vermilion' :
-                                  choice.choiceWeight === 'heavy' ? 'bg-amberink/10 text-amberink' :
-                                  'bg-pencil/10 text-pencil'
-                                }`}>
-                                  {critical ? '关键' : choice.choiceWeight === 'heavy' ? '重要' : '轻'}
-                                </span>
-                              )}
-                              <span>→</span>
-                              <span className="text-inkblue truncate max-w-[9rem]">{targetNode?.title ?? '未连接'}</span>
-                              {critical && <span className="text-vermilion">⚠ 不可逆</span>}
-                              <ConfirmButton
-                                size="sm"
-                                variant="ghost"
-                                confirmLabel={`确认删除选项「${(choice.text || '未命名').slice(0, 8)}」`}
-                                className="ml-auto text-[10px] px-1.5 py-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                                onConfirm={() => {
-                                  deleteChoice(choice.id)
-                                  toast('已删除选项', 'info', { action: { label: '撤销', onClick: () => undo() } })
-                                }}
-                              >
-                                ✕
-                              </ConfirmButton>
-                            </div>
-                            {choice.consequence && (
-                              <p className="text-[11px] text-pencil italic mt-1">↳ {choice.consequence}</p>
-                            )}
-                            <ConditionEditor
-                              conditions={choice.conditions}
-                              variables={project.variables}
-                              onCommit={conditions => updateChoice(choice.id, { conditions })}
-                            />
-                            {project.variables.length > 0 && (
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {project.variables.map(v => {
-                                  // 按引用层（varId）判定/增删，同名变量不再互相串台；回写原文串由 store 重新绑定
-                                  const vars = project.variables
-                                  const effects = choiceEffects(choice, vars)
-                                  const hits = (e: (typeof effects)[number]) => e.k === 'eff' && refKey(e.ref, vars) === v.id
-                                  const isActive = effects.some(hits)
-                                  return (
-                                    <button
-                                      key={v.id}
-                                      type="button"
-                                      onClick={() => {
-                                        const next = isActive
-                                          ? effects.filter(e => !hits(e))
-                                          : [...effects, { k: 'eff' as const, ref: { varId: v.id, name: v.name }, kind: 'inc' as const, value: 1 }]
-                                        updateChoice(choice.id, { variableEffects: printEffects(next, ref => refLabel(ref, vars)) })
-                                      }}
-                                      className={`cursor-pointer text-[10px] px-2 py-0.5 border transition-colors ${
-                                        isActive
-                                          ? 'bg-vermilion/10 border-vermilion/40 text-vermilion'
-                                          : 'border-line text-pencil hover:border-vermilion/30'
-                                      }`}
-                                    >
-                                      {v.type === 'counter' ? (isActive ? `+${v.name}` : v.name) : v.name}
-                                    </button>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-
-                    {/* 探索节点入口：显示已连接的探索节点，并允许连接更多 */}
-                    {selected.type !== 'explore' && selected.type !== 'ending' && (() => {
-                      const linkedExplores = selected.choices
-                        .map(c => project.nodes.find(n => n.id === c.targetNodeId && n.type === 'explore'))
-                        .filter((n): n is NonNullable<typeof n> => !!n)
-                      const unlinkedExplores = project.nodes.filter(n =>
-                        n.type === 'explore' && !selected.choices.some(c => c.targetNodeId === n.id)
+                <BeatStreamEditor
+                  project={project}
+                  selected={selected}
+                  onUpdateNode={updateNode}
+                  onSetStyleAnchor={nodeId => {
+                    setStyleAnchorNode(nodeId)
+                    toast(
+                      nodeId ? `已将「${selected.title}」设为全剧文风标尺` : '已取消全剧文风标尺',
+                      'info',
+                    )
+                  }}
+                  onForkAtBeat={rawIdx => {
+                    const res = forkNodeAtBeat(selected.id, rawIdx)
+                    if (res) {
+                      toast(
+                        '已从此拍拆出「（续）」与「（新分支）」两条路线',
+                        'success',
+                        { action: { label: '撤销', onClick: () => undo() } },
                       )
-                      if (linkedExplores.length === 0 && unlinkedExplores.length === 0) return null
-                      return (
-                        <div className="mt-3 pt-3 border-t border-dashed border-inkblue/20">
-                          <div className="text-xs text-inkblue font-medium mb-2">◎ 可选探索入口</div>
-                          {linkedExplores.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 mb-2">
-                              {linkedExplores.map(n => (
-                                <span key={n.id} className="text-xs bg-inkblue/10 border border-inkblue/30 text-inkblue px-2.5 py-0.5">
-                                  ◎ {n.title}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          {unlinkedExplores.length > 0 && (
-                            <select
-                              value=""
-                              onChange={e => linkExploreNode(selected.id, e.target.value)}
-                              className={`${inputClass} text-xs focus:border-inkblue`}
-                            >
-                              <option value="" disabled>+ 连接探索节点（可选内容）…</option>
-                              {unlinkedExplores.map(n => (
-                                <option key={n.id} value={n.id}>{n.title || '（无标题）'}</option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-                      )
-                    })()}
-                  </Section>
-                )}
+                    }
+                  }}
+                  onToastUndo={msg => toast(msg, 'info', { action: { label: '撤销', onClick: () => undo() } })}
+                />
+
+                <NodeChoicesSection
+                  project={project}
+                  selected={selected}
+                  onUpdateNode={updateNode}
+                  onAddChoice={addChoice}
+                  onUpdateChoice={updateChoice}
+                  onDeleteChoice={deleteChoice}
+                  onLinkExploreNode={linkExploreNode}
+                  onToastUndo={msg => toast(msg, 'info', { action: { label: '撤销', onClick: () => undo() } })}
+                />
               </div>
             </div>
           )})()}
@@ -710,6 +614,7 @@ function WorkshopPageInner() {
             key={selected.id}
             project={project}
             selected={selected}
+            roomProgress={roomProgress}
             updateNode={updateNode}
             aiEmotion={aiEmotion}
             aiDialogue={aiDialogue}
@@ -725,6 +630,7 @@ function WorkshopPageInner() {
             onSceneAnalysis={() => callAiSceneAnalysis(selected)}
             onSceneTension={() => callAiSceneTension(selected)}
             onDesignNode={() => callAiDesignNode(selected)}
+            onDesignNodeFullRoom={() => callAiDesignNode(selected, 'full_room')}
             onReviseDialogue={instruction => callAiReviseDialogue(selected, instruction)}
             onChoiceConsequence={idx => callAiChoiceConsequence(selected, idx)}
             aiErrorEntries={aiErrorEntries}

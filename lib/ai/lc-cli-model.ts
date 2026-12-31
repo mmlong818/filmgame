@@ -187,3 +187,159 @@ export class ClaudeCLIModel extends BaseChatModel {
     }
   }
 }
+
+// ─── Google 订阅模式（Gemini CLI · @google/gemini-cli） ────────────────────
+
+function resolveGeminiPath(model?: string): { exe: string; args: string[] } {
+  const isWin = process.platform === 'win32'
+  const home = os.homedir()
+  const baseArgs = [
+    ...(model ? ['-m', model] : []),
+    '-p',
+    '请严格阅读标准输入中的完整指令并直接输出结果：',
+  ]
+  const candidates = isWin
+    ? [
+        process.env.GEMINI_CLI_PATH,
+        path.join(home, 'AppData', 'Roaming', 'npm', 'gemini.cmd'),
+        path.join(home, '.local', 'bin', 'gemini.exe'),
+      ]
+    : [
+        process.env.GEMINI_CLI_PATH,
+        path.join(home, '.local', 'bin', 'gemini'),
+        '/usr/local/bin/gemini',
+      ]
+  for (const p of candidates) {
+    if (p && existsSync(p)) return { exe: p, args: baseArgs }
+  }
+  const npmJs = path.join(home, 'AppData/Roaming/npm/node_modules/@google/gemini-cli/dist/index.js')
+  if (existsSync(npmJs)) {
+    return { exe: process.execPath, args: [npmJs, ...baseArgs] }
+  }
+  return { exe: isWin ? 'gemini.cmd' : 'gemini', args: baseArgs }
+}
+
+async function spawnGemini(prompt: string, timeoutMs: number, model?: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error('aborted: request cancelled')
+  await acquireCliSlot()
+  try {
+    return await spawnGeminiInner(prompt, timeoutMs, model, signal)
+  } finally {
+    releaseCliSlot()
+  }
+}
+
+async function spawnGeminiInner(prompt: string, timeoutMs: number, model?: string, signal?: AbortSignal): Promise<string> {
+  const tmpDir = process.env.TEMP || process.env.TMP || os.tmpdir()
+  const promptFile = join(tmpDir, `gemini_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`)
+  await writeFile(promptFile, prompt, 'utf8')
+
+  return new Promise((resolve, reject) => {
+    const cmd = resolveGeminiPath(model)
+    const proc = spawn(cmd.exe, cmd.args, {
+      shell: process.platform === 'win32' && cmd.exe.endsWith('.cmd'),
+      cwd: tmpDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env },
+    })
+
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const cleanup = () => {
+      unlink(promptFile).catch(() => {})
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try { proc.kill('SIGKILL') } catch {}
+      cleanup()
+      reject(new Error(`timeout: gemini CLI timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { proc.kill('SIGKILL') } catch {}
+      cleanup()
+      reject(new Error('aborted: request cancelled'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    proc.stdout?.on('data', (d: Buffer) => { stdout += d.toString() })
+    proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })
+
+    proc.on('close', (code) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      cleanup()
+      if (code !== 0) {
+        const msg = (stderr || stdout).slice(0, 500)
+        if (code === null) reject(new Error(`timeout: gemini CLI timed out after ${timeoutMs}ms`))
+        else if (msg.includes('not found') || msg.includes('ENOENT') || code === 127)
+          reject(new Error('no_cli: gemini CLI not found'))
+        else reject(new Error(`gemini exit ${code}: ${msg}`))
+      } else {
+        resolve(stdout)
+      }
+    })
+
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new Error(
+        (err as NodeJS.ErrnoException).code === 'ENOENT'
+          ? 'no_cli: gemini CLI not found'
+          : err.message,
+      ))
+    })
+
+    const fileStream = createReadStream(promptFile, { encoding: 'utf8' })
+    fileStream.on('error', (err) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    })
+    if (!proc.stdin) { cleanup(); reject(new Error('stdin not available')); return }
+    fileStream.pipe(proc.stdin)
+  })
+}
+
+export interface GeminiCLIModelParams extends BaseChatModelParams {
+  timeoutMs?: number
+  model?: string
+}
+
+export class GeminiCLIModel extends BaseChatModel {
+  timeoutMs: number
+  model?: string
+
+  constructor(params: GeminiCLIModelParams = {}) {
+    super(params)
+    this.timeoutMs = params.timeoutMs ?? 120000
+    this.model = params.model || undefined
+  }
+
+  _llmType(): string { return 'gemini_cli' }
+
+  async _generate(
+    messages: BaseMessage[],
+    options: this['ParsedCallOptions'],
+    _runManager?: CallbackManagerForLLMRun,
+  ): Promise<ChatResult> {
+    const prompt = messages.map(m => m.content as string).join('\n')
+    const text = await spawnGemini(prompt, this.timeoutMs, this.model, options?.signal)
+    return {
+      generations: [{ message: new AIMessage(text), text }],
+      llmOutput: {},
+    }
+  }
+}

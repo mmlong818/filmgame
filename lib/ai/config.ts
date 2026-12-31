@@ -1,4 +1,8 @@
-export type AIProvider = 'claude_cli' | 'anthropic' | 'openai' | 'gemini' | 'custom'
+export type AIProvider = 'gemini_cli' | 'claude_cli' | 'gemini' | 'anthropic' | 'openai' | 'custom'
+
+export function isCliProvider(provider?: AIProvider): boolean {
+  return provider === 'gemini_cli' || provider === 'claude_cli'
+}
 
 export interface AIConfig {
   provider: AIProvider
@@ -12,16 +16,19 @@ export interface AIConfig {
 }
 
 export const DEFAULT_MODELS: Record<AIProvider, string> = {
+  gemini_cli: '',
   claude_cli: '',
-  anthropic: 'claude-opus-4-8',
-  openai: 'gpt-5.4',
-  gemini: 'gemini-3.5-flash',
+  gemini: 'gemini-4-neon',
+  anthropic: 'claude-opus-5-6',
+  openai: 'gpt-6.2-sol',
   custom: 'llama3',
 }
 
 /** fast 模式的默认模型：按 provider，custom 下按端点厂商。lc-providers.resolveModel 使用。 */
 export const FAST_MODE_MODELS = {
-  anthropic: 'claude-haiku-4-5',
+  gemini: 'gemini-helium',
+  anthropic: 'claude-haiku-5-5',
+  openai: 'gpt-6-luna',
   bigmodel: 'glm-5-turbo',
 } as const
 
@@ -36,25 +43,28 @@ export const DEFAULT_TIMEOUT_MS = 120000
 // 三次重试在同一处被砍断后失败。
 //
 // 两个维度共同决定预算：
-//   1) 模型能力上限——各家差一个数量级（Claude 5 系 128K、GLM 5.x 131K、
-//      Gemini 3.x 64K、Qwen3.7-max 64K、DeepSeek V4 384K）。
+//   1) 模型能力上限——各家差一个数量级（Claude 5 系 128K、GPT-6 系 128K、GLM 5.x 131K、
+//      Gemini 4 / Helium 64K、Qwen3.7-max 64K、DeepSeek V4 384K）。
 //   2) 是否默认思考——思考型模型的 max_tokens 同时封顶思考与正文，
 //      Opus 5 / GLM-5 系 / Qwen3.7-max 不传 thinking 也会思考，预算必须留出思考份额。
-// 数值来源：E:\CC\ai-models.md（2026-08-29 全厂商官方文档核对）。
 
 /** 各模型的最大输出 token（模型能力上限，非本产品的用量）。键为模型 ID 前缀，取最长匹配。 */
 const MODEL_OUTPUT_CEILING: Record<string, number> = {
   // Anthropic：Claude 5 系 128K；Haiku 4.5 / Opus 4.x 为 64K
   'claude-opus-5': 128000,
   'claude-sonnet-5': 128000,
+  'claude-haiku-5': 128000,
   'claude-fable-5': 128000,
   'claude-mythos-5': 128000,
   'claude-opus-4': 64000,
   'claude-sonnet-4': 64000,
   'claude-haiku-4-5': 64000,
-  // OpenAI
+  // OpenAI：GPT-6 系 128K
+  'gpt-6': 128000,
   'gpt-5': 128000,
-  // Gemini 3.x：1M 输入 / 64K 输出
+  // Gemini 4 / Helium / 3.x：1M 输入 / 64K 输出
+  'gemini-4': 64000,
+  'gemini-helium': 64000,
   'gemini-3': 64000,
   'gemini-2': 64000,
   // 智谱 GLM：5.2/5.3 输出上限 131,072
@@ -86,12 +96,17 @@ const ACTION_OUTPUT_NEED: Record<string, number> = {
   'branches:generate': 16000,
   // 规模方案：多套方案并列
   'scale:generate': 8000,
-  // 单节点动作：对白最长约 2K
+  // 单节点动作：对白最长约 2K；编剧室统稿含动作镜头+对白+场记约 3K~5K
   'workshop:write_dialogue': 6000,
   'workshop:revise_dialogue': 6000,
+  'writers_room:break': 4000,
+  'writers_room:staff': 5000,
+  'writers_room:synthesize': 10000,
+  'writers_room:fast_track': 8000,
   'validate:report': 8000,
   'validate:director_review': 8000,
   'world:endings_design': 6000,
+  'world:suggest_bible': 6000,
 }
 /** 未列出的动作（单字段补全、建议类）默认预算 */
 const DEFAULT_ACTION_NEED = 4000
@@ -119,21 +134,22 @@ export function resolveMaxTokens(model: string | undefined, actionKey?: string):
 }
 
 export const PROVIDER_LABELS: Record<AIProvider, string> = {
-  claude_cli: 'Claude 订阅模式（Claude CLI）',
+  gemini_cli: 'Google 订阅模式（Gemini CLI · 免 Key）',
+  claude_cli: 'Claude 订阅模式（Claude CLI · 免 Key）',
+  gemini: 'Google Gemini API',
   anthropic: 'Anthropic API',
   openai: 'OpenAI API',
-  gemini: 'Google Gemini API',
   custom: '自定义端点（OpenAI 兼容）',
 }
 
 const SETTINGS_KEY = 'filmgame:ai-settings'
 
 export function loadAIConfig(): AIConfig {
-  if (typeof window === 'undefined') return { provider: 'claude_cli' }
+  if (typeof window === 'undefined') return { provider: 'gemini_cli' }
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    return raw ? JSON.parse(raw) : { provider: 'claude_cli' }
-  } catch { return { provider: 'claude_cli' } }
+    return raw ? JSON.parse(raw) : { provider: 'gemini_cli' }
+  } catch { return { provider: 'gemini_cli' } }
 }
 
 export function saveAIConfig(config: AIConfig): void {

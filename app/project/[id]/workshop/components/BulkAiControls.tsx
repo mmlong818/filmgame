@@ -4,7 +4,7 @@ import { Tag } from '@/app/components/ui/tag'
 import { inputClass } from '@/app/components/ui/input'
 import { PulseDot } from './widgets'
 
-export type BulkScope = 'all' | 'chapter' | 'act'
+export type BulkScope = 'pilot' | 'act' | 'chapter' | 'all'
 
 export interface FailedNodeInfo {
   id: string
@@ -22,12 +22,16 @@ interface ScopeBarProps {
   onCancel: () => void
 }
 
-// 批量 AI 范围选择 + 耗时估算：按钮旁的范围下拉 + 实时预计耗时文案，
-// 让用户在点击"开始"之前就看到影响范围和量级估算。
+// 编剧室批量统稿范围选择 + 耗时估算：支持「序章可玩样片（先行定调）」与按拓扑序波次推进的幕/章/全书统稿。
 export function BulkAiScopeBar({ scope, onScopeChange, scopeDisabled, scopeFallback, nodeCount, bulkLoading, onStart, onCancel }: ScopeBarProps) {
-  const estimateMin = nodeCount > 0 ? Math.max(1, Math.round(nodeCount * 90 / 60)) : 0
+  const estimateMin = nodeCount > 0 ? Math.max(1, Math.round(nodeCount * 75 / 60)) : 0
+  const actionLabel = bulkLoading
+    ? '中止编剧室'
+    : scope === 'pilot'
+    ? '🎬 生成序章样片'
+    : '🏛 编剧室批量统稿'
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Button
         variant="primary"
         size="sm"
@@ -35,7 +39,7 @@ export function BulkAiScopeBar({ scope, onScopeChange, scopeDisabled, scopeFallb
         disabled={!bulkLoading && nodeCount === 0}
       >
         {bulkLoading && <PulseDot />}
-        {bulkLoading ? '中止批量 AI' : '批量 AI 设计'}
+        {actionLabel}
       </Button>
       <select
         aria-label="批量范围"
@@ -44,12 +48,13 @@ export function BulkAiScopeBar({ scope, onScopeChange, scopeDisabled, scopeFallb
         disabled={bulkLoading}
         className={`${inputClass} text-xs px-2 py-1.5 w-auto disabled:opacity-40`}
       >
-        <option value="all">全部节点</option>
-        <option value="chapter" disabled={scopeDisabled}>当前章</option>
-        <option value="act" disabled={scopeDisabled}>当前幕</option>
+        <option value="pilot">🎬 序章可玩样片（前 5–6 场先行定调）</option>
+        <option value="act" disabled={scopeDisabled}>当前幕（按拓扑序衔接）</option>
+        <option value="chapter" disabled={scopeDisabled}>当前章（按拓扑序衔接）</option>
+        <option value="all">全部节点（按拓扑序衔接）</option>
       </select>
       <span className="text-xs text-pencil">
-        {nodeCount} 个节点 · 预计约 {estimateMin} 分钟（按每节点约 90 秒估算，仅供参考，实际因内容量波动）
+        {nodeCount} 场 · 预计约 {estimateMin} 分钟（关键场四岗深写，过渡场连续性快写）
         {scopeFallback && '（未选中节点，暂按全部节点处理）'}
       </span>
     </div>

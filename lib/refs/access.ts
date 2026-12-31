@@ -1,14 +1,25 @@
 // 读侧统一入口（期 2）：预览 / 校验 / Ink 导出 / 覆盖率统计都从这里取引用层，
 // 不再各自解析原文串。缺 AST 的条目（未迁移、或 addChoice 刚建的空选项）现场解析绑定兜底。
-import type { Project, Variable, Character, Choice, Ending, DialogueLine } from '../types/project.ts'
+import type { Project, Variable, Character, Choice, Ending, DialogueLine, StoryBeat, StoryNode } from '../types/project.ts'
 import type { CondNode, EffectItem, VarRef } from './types.ts'
 import { parseCond, parseEffects } from './parse.ts'
 import { bindCond, bindEffects, newBindReport } from './bind.ts'
 import { resolveVariable, resolveCharacter } from './resolve.ts'
 import { normalizeVarName } from './names.ts'
+import { deriveBeatsFromNode } from './beats.ts'
 
 export function choiceCond(choice: Choice, variables: Variable[]): CondNode | null {
   return choice.cond !== undefined ? choice.cond : bindCond(parseCond(choice.conditions), variables, newBindReport())
+}
+
+export function beatCond(beat: StoryBeat, variables: Variable[]): CondNode | null {
+  if (beat.cond !== undefined) return beat.cond
+  const raw = (beat.conditions ?? '').trim()
+  return raw ? bindCond(parseCond(raw), variables, newBindReport()) : null
+}
+
+export function nodeBeats(node: Pick<StoryNode, 'id' | 'sceneDesc' | 'dialogue' | 'beats'>): StoryBeat[] {
+  return deriveBeatsFromNode(node)
 }
 
 export function choiceEffects(choice: Choice, variables: Variable[]): EffectItem[] {
